@@ -29,6 +29,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    env:
+      # secrets context is not available in step `if:` conditions.
+      HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Warn if RELEASE_PLZ_TOKEN is not configured
-        if: ${{ secrets.RELEASE_PLZ_TOKEN == '' }}
+        if: env.HAS_RELEASE_TOKEN != 'true'
         run: |
           echo "::warning::RELEASE_PLZ_TOKEN secret is not set; falling back to GITHUB_TOKEN. A tag pushed with GITHUB_TOKEN will NOT trigger release.yml/docker.yml. See docs/release.md."
           echo "⚠️ RELEASE_PLZ_TOKEN not configured — tag will not trigger downstream release workflows." >> "$GITHUB_STEP_SUMMARY"
