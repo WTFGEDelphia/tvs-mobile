@@ -113,7 +113,7 @@ fn gunzip_maybe(raw: &[u8]) -> Result<Vec<u8>, String> {
 /// marker and before the last 26 hex chars. AES-128-CBC, PKCS5 padding.
 /// Format compatibility, not security — the key travels with the payload.
 fn aes_unpack(hex: &str) -> Result<String, String> {
-    use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+    use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 
     let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
     if !hex.is_ascii() {
@@ -146,7 +146,7 @@ fn aes_unpack(hex: &str) -> Result<String, String> {
     }
     let mut buf = hex_decode(&hex[cipher_start..cipher_end]).ok_or("aes ciphertext is not hex")?;
     let plain = cbc::Decryptor::<aes::Aes128>::new((&key).into(), (&iv).into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+        .decrypt_padded::<Pkcs7>(&mut buf)
         .map_err(|_| "aes decryption failed".to_owned())?;
     Ok(decode_text(plain))
 }
@@ -214,14 +214,14 @@ mod tests {
     /// Build a payload in the real `FongMi` format: hex of
     /// `$#<key>#$` + hex ciphertext + hex of the 13-char IV tail.
     fn fongmi_aes_payload() -> String {
-        use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+        use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
         let key = pad_end(b"mykey");
         let iv_tail = "ivstring12345"; // 13 chars
         let iv = pad_end(iv_tail.as_bytes());
         let mut buf = vec![0u8; CONFIG.len() + 16];
         buf[..CONFIG.len()].copy_from_slice(CONFIG.as_bytes());
         let cipher = cbc::Encryptor::<aes::Aes128>::new((&key).into(), (&iv).into())
-            .encrypt_padded_mut::<Pkcs7>(&mut buf, CONFIG.len())
+            .encrypt_padded::<Pkcs7>(&mut buf, CONFIG.len())
             .unwrap();
         let hex = |bytes: &[u8]| {
             bytes.iter().fold(String::new(), |mut acc, b| {

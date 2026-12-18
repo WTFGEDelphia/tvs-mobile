@@ -31,6 +31,22 @@ GitHub attestation）+ GHCR 多架构镜像
 `release.yml` 的 PR 模式为 skip（main 无 Cargo.toml，
 PR plan 无意义），靠本地 `dist plan` + `dist generate --check` 验证。
 
+## 一次性配置：RELEASE_PLZ_TOKEN（必须）
+
+用默认 `GITHUB_TOKEN` 打的 tag 不会触发 `release.yml` /
+`docker.yml`（GitHub 防递归规则：`GITHUB_TOKEN` 引发的事件不创建
+新的 workflow run，仅 workflow_dispatch/repository_dispatch 例外）。
+所以 release-plz 必须用一个独立 token 打 tag：
+
+- 推荐 fine-grained PAT：仅限本仓库，权限 Contents: Read and
+  write + Pull requests: Read and write，设过期时间并记录轮换。
+  或 GitHub App（contents + pull-requests write）生成的
+  installation token。
+- 在仓库 Settings → Secrets and variables → Actions 里建
+  secret `RELEASE_PLZ_TOKEN`，值为上述 token。不要写进仓库文件。
+- 未配置时 workflow 回退 `GITHUB_TOKEN` 并在 run summary 里
+  警告：release PR 能开，但合并后打的 tag 不会触发下游发版。
+
 ## 回滚
 
 - 二进制：GitHub Release 保留旧版本资产，下载旧版替换即可；

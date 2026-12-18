@@ -12,9 +12,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release --package tvs-mobile \
  && cp target/release/tvs-mobile /tvs-mobile
+# Pre-create /data owned by the distroless nonroot uid/gid (65532):
+# a named volume mounted over it inherits this ownership, otherwise
+# Docker creates the mountpoint root-owned and SQLite cannot write.
+RUN mkdir -p /data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /tvs-mobile /usr/local/bin/tvs-mobile
+COPY --from=builder --chown=65532:65532 /data /data
 # Data (SQLite) lives in /data; config is mounted at /config.toml.
 # Run read-only with a tmpfs /tmp, e.g.:
 #   docker run --read-only --tmpfs /tmp -v tvs-data:/data \

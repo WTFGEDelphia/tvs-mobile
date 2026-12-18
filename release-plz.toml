@@ -14,3 +14,10 @@ git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = false
 publish = false
+# publish=false in Cargo.toml: without git_only release-plz skips
+# this package entirely (no release PR, no tag). git_only tracks
+# versions by git tags instead of crates.io. release_always=false
+# must go with it, otherwise every dev push would tag immediately,
+# skipping maintainer review of the release PR.
+git_only = true
+release_always = false
