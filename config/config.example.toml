@@ -1,0 +1,22 @@
+# tvs-mobile example configuration.
+# Copy to config.toml and fill in your own seeds. The repository ships with
+# zero default seeds on purpose; never commit a real config.toml.
+
+[server]
+# Public subscription listener (behind your reverse proxy in Docker,
+# loopback when running the local binary).
+public_bind = "127.0.0.1:8911"
+# Admin listener. Keep on loopback; reach it through an SSH tunnel.
+admin_bind = "127.0.0.1:8912"
+
+[adult]
+# Adult tier is opt-in. When false, adult subscriptions and the review
+# queue are disabled entirely.
+enabled = false
+probe_adult = false
+
+# Seeds are supplied by the deployer. Placeholder only:
+# [[seeds]]
+# name = "example"
+# url = "https://example.invalid/sources.json"
+# format = "libretv"   # libretv | lunatv | tvbox | plain

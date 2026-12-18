@@ -1,0 +1,16 @@
+[package]
+name = "tvs-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "tvs-mobile (tv-mobile-source): source aggregation service for TVBox/LibreTV/LunaTV clients"
+
+[[bin]]
+name = "tvs-mobile"
+path = "src/main.rs"
+
+
+[lints]
+workspace = true
