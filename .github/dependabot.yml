@@ -8,8 +8,12 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
+      # Minor/patch updates batch into one PR; major updates are
+      # ungrouped and get individual PRs (a breaking API change in
+      # one crate must not block or hide inside a group update).
       cargo-dependencies:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
   # CI configuration lives on main; main is merged back into dev.
   - package-ecosystem: github-actions
     directory: /
