@@ -63,3 +63,18 @@ PR plan 无意义），靠本地 `dist plan` + `dist generate --check` 验证。
   确认它还在跑（见 security.yml 注释）。
 - 仓库零默认种子：release 资产与镜像不含任何源清单/token，
   配置与种子由部署者自备，真实 config.toml 永不入库。
+
+## 首次发布门控（2026-12-18 事故）
+
+`release_always = false` 单独不够。release-plz 的
+`should_release` 只检查 HEAD 是否关联到分支名以 `release-plz-`
+开头的 PR，不检查该 PR 是否已合并；而 action 默认在同一 job
+先跑 `release-pr`（新建/更新的 release PR 分支包含 HEAD）再跑
+`release`，于是 2026-12-18 开 PR #12 的同一次 run 直接打了
+`v0.1.0` tag 并触发 Release/Docker。处置：两条流水线已取消、
+tag 已删除、无 GitHub Release 产生，PR #12 保留待审。
+
+修复后 workflow 拆成两个 job：先跑 release，但仅当 HEAD 关联
+到**已合并**的 `release-plz-*` PR（base 为 dev）时才执行；
+再跑 release-pr 开/更新 PR。普通 dev push 只更新 release PR，
+绝不打 tag；只有合并 release PR 的那次 push 才打 tag 发版。
