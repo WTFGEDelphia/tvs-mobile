@@ -3,6 +3,14 @@ name: Release-plz
 # Opens/updates the version+changelog PR against dev on every dev push.
 # Merging that PR (maintainer only, never automatic) tags v<version>,
 # which triggers release.yml (dist) and docker.yml (GHCR).
+#
+# The tag MUST be pushed with a non-GITHUB_TOKEN credential: events
+# caused by GITHUB_TOKEN do not create new workflow runs, so a tag
+# pushed with it would never trigger release.yml/docker.yml.
+# Configure the RELEASE_PLZ_TOKEN secret (fine-grained PAT or GitHub
+# App token, contents + pull-requests write; see docs/release.md on
+# dev). Without it this falls back to GITHUB_TOKEN and warns in the
+# run summary: release PRs still open, but tagging will not release.
 on:
   push:
     branches: [dev]
@@ -27,7 +35,12 @@ jobs:
           ref: dev
           fetch-depth: 0
           persist-credentials: false
+      - name: Warn if RELEASE_PLZ_TOKEN is not configured
+        if: ${{ secrets.RELEASE_PLZ_TOKEN == '' }}
+        run: |
+          echo "::warning::RELEASE_PLZ_TOKEN secret is not set; falling back to GITHUB_TOKEN. A tag pushed with GITHUB_TOKEN will NOT trigger release.yml/docker.yml. See docs/release.md."
+          echo "⚠️ RELEASE_PLZ_TOKEN not configured — tag will not trigger downstream release workflows." >> "$GITHUB_STEP_SUMMARY"
       - name: Run release-plz
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
