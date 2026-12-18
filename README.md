@@ -26,10 +26,18 @@ first.
 - **Online subscriptions.** One URL per client × scope
   (`family` / `adult` / `all`, plus `-fast` subsets), token-gated and
   revocable, with ETag caching.
-- **Two deployment shapes.** A single static binary for local use, or Docker
-  behind your existing reverse proxy. Same config, same SQLite database.
+- **Two deployment shapes.** A single binary for local use (static musl
+  builds on Linux), or Docker behind your existing reverse proxy. Same
+  config, same SQLite database.
 - **No content hosting.** tvs-mobile aggregates public configuration
   metadata only; it does not store, proxy, or redistribute media content.
+
+## 简介
+
+tvs-mobile（tv-mobile-source）是自托管的影视源聚合服务：拉取部署者自备的
+源清单，解析去重、成人源单独标签、测活测速，输出供 LibreTV 与 TVBox 系
+客户端（映匣等）使用的在线订阅。仓库零默认种子，成人档默认关闭，家庭档
+只含确认非成人的源。开发在 `dev` 分支，`main` 只放说明、许可证与 CI。
 
 ## License
 
