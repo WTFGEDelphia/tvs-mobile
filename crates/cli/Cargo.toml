@@ -27,3 +27,6 @@ tvs-mobile-probe = { version = "0.1.0", path = "../probe" }
 tvs-mobile-server = { version = "0.1.0", path = "../server" }
 tvs-mobile-store = { version = "0.1.0", path = "../store" }
 url = "2.5.9"
+
+[package.metadata.dist]
+dist = true

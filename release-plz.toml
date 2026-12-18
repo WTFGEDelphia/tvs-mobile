@@ -1,0 +1,16 @@
+# release-plz: version/changelog PRs only. The GitHub Release itself is
+# created by dist on the v{{ version }} tag; nothing is published to
+# crates.io. Single-tag mode: only the cli package (tvs-mobile) tags.
+[workspace]
+git_release_enable = false
+publish = false
+git_tag_enable = false
+# Release PRs target dev (implementation branch); main is docs/CI only.
+# (The workflow checks out dev; see .github/workflows/release-plz.yml.)
+
+[[package]]
+name = "tvs-mobile"
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = false
+publish = false

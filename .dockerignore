@@ -1,0 +1,9 @@
+.git
+.github
+target
+data
+out
+config.toml
+*.db
+*.db-wal
+*.db-shm
