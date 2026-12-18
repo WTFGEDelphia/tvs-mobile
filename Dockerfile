@@ -25,8 +25,11 @@ COPY --from=builder --chown=65532:65532 /data /data
 #   docker run --read-only --tmpfs /tmp -v tvs-data:/data \
 #     -v ./config.toml:/config.toml:ro \
 #     -p 127.0.0.1:8911:8911 -p 127.0.0.1:8912:8912 <image>
-# In the container, bind public_addr/admin_addr to 0.0.0.0 and publish
-# on host loopback only; EXPOSE below does not publish anything.
+# In the container, bind public_addr/admin_addr to 0.0.0.0, set
+# data_dir = "/data" in the config (do not rely on the default
+# ./data resolving via the working directory), and publish on host
+# loopback only; EXPOSE below does not publish anything.
+WORKDIR /
 VOLUME ["/data"]
 EXPOSE 8911 8912
 USER nonroot:nonroot

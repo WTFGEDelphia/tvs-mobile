@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.0...v0.1.1) - 2026-12-18
+
+### Fixed
+
+- healthcheck probes loopback for wildcard binds, explicit container data_dir
+
+### Other
+
+- healthcheck wildcard-to-loopback mapping, container data_dir note
+
 ## [0.1.0](https://github.com/WTFGEDelphia/tvs-mobile/releases/tag/v0.1.0) - 2026-12-18
 
 ### Added
