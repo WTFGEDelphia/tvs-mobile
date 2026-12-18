@@ -4,3 +4,4 @@
 *.db-shm
 /config/config.toml
 .env
+/data

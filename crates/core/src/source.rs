@@ -2,8 +2,11 @@
 //!
 //! Adult isolation is a type-level guarantee, not a filter that callers
 //! must remember to apply: family subscription renderers accept only
-//! `&[FamilySource]`, and a `FamilySource` can only be constructed from a
-//! [`Source`] whose effective adult status is [`AdultStatus::NonAdult`].
+//! `&[FamilySource]`, and a `FamilySource` can only be obtained from a
+//! [`SourceGroup`] whose strictest effective member status is
+//! [`AdultStatus::NonAdult`]. Group-level construction matters: mirror
+//! variants of one site form a group, and a clean-looking variant must not
+//! carry a mixed group into the family tier.
 
 /// Adult classification of a source.
 ///
@@ -22,9 +25,7 @@ pub enum AdultStatus {
 }
 
 impl AdultStatus {
-    /// Strictness rank for mirror groups: a group takes the strictest
-    /// status among its members so the "best variant" pick can never pull
-    /// a mixed group into the family tier.
+    /// Strictness rank: a group takes the strictest status among members.
     #[must_use]
     pub const fn strictness(self) -> u8 {
         match self {
@@ -46,30 +47,116 @@ impl AdultStatus {
     }
 }
 
-/// A single aggregated source (one CMS API endpoint).
+/// A single aggregated source (one CMS API endpoint). Fields are private;
+/// adult classification is read only through [`Source::effective_status`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    /// Display name.
-    pub name: String,
-    /// CMS API base URL.
-    pub api_url: String,
-    /// Classified adult status.
-    pub adult_status: AdultStatus,
-    /// Manual override set by the operator; wins over `adult_status`.
-    pub manual_override: Option<AdultStatus>,
+    name: String,
+    api_url: String,
+    adult_status: AdultStatus,
+    manual_override: Option<AdultStatus>,
 }
 
 impl Source {
-    /// The single entry point for adult classification. Callers must not
-    /// read `adult_status` / `manual_override` directly for tier decisions.
+    /// Create a source with its classified adult status.
+    #[must_use]
+    pub fn new(name: String, api_url: String, adult_status: AdultStatus) -> Self {
+        Self {
+            name,
+            api_url,
+            adult_status,
+            manual_override: None,
+        }
+    }
+
+    /// Display name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// CMS API base URL.
+    #[must_use]
+    pub fn api_url(&self) -> &str {
+        &self.api_url
+    }
+
+    /// Set or clear the operator's manual override.
+    pub fn set_manual_override(&mut self, status: Option<AdultStatus>) {
+        self.manual_override = status;
+    }
+
+    /// The single entry point for adult classification.
     #[must_use]
     pub fn effective_status(&self) -> AdultStatus {
         self.manual_override.unwrap_or(self.adult_status)
     }
 }
 
-/// A source proven non-adult. Fields are private; the only construction
-/// path is `TryFrom<&Source>`.
+/// Mirror variants of one site. A lone source is a one-member group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceGroup {
+    members: Vec<Source>,
+}
+
+impl SourceGroup {
+    /// Group mirror variants of one site.
+    #[must_use]
+    pub fn new(members: Vec<Source>) -> Self {
+        Self { members }
+    }
+
+    /// A one-member group.
+    #[must_use]
+    pub fn single(source: Source) -> Self {
+        Self {
+            members: vec![source],
+        }
+    }
+
+    /// Members of the group.
+    #[must_use]
+    pub fn members(&self) -> &[Source] {
+        &self.members
+    }
+
+    /// Group status: strictest effective status among members. An empty
+    /// group is `Unknown`, never non-adult.
+    #[must_use]
+    pub fn effective_status(&self) -> AdultStatus {
+        if self.members.is_empty() {
+            return AdultStatus::Unknown;
+        }
+        self.members
+            .iter()
+            .map(Source::effective_status)
+            .fold(AdultStatus::NonAdult, AdultStatus::strictest)
+    }
+
+    /// Pick the family-tier representative: the first member, but only
+    /// when the whole group is confirmed non-adult. Variant ranking by
+    /// probe score happens before grouping; isolation is decided here.
+    #[must_use]
+    pub fn family_pick(&self) -> Option<FamilySource<'_>> {
+        match self.effective_status() {
+            AdultStatus::NonAdult => self.members.first().map(|source| FamilySource { source }),
+            _ => None,
+        }
+    }
+
+    /// Pick the adult-tier representative: only for confirmed adult-only
+    /// groups. Mixed and unknown groups enter neither tier.
+    #[must_use]
+    pub fn adult_pick(&self) -> Option<AdultSource<'_>> {
+        match self.effective_status() {
+            AdultStatus::AdultOnly => self.members.first().map(|source| AdultSource { source }),
+            _ => None,
+        }
+    }
+}
+
+/// A source proven family-safe at group level. Private field; the only
+/// construction path is [`SourceGroup::family_pick`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FamilySource<'a> {
     source: &'a Source,
@@ -83,26 +170,18 @@ impl<'a> FamilySource<'a> {
     }
 }
 
-/// Error returned when a source may not enter the family tier.
+/// A source proven adult-only at group level. Private field; the only
+/// construction path is [`SourceGroup::adult_pick`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotFamilySafe(pub AdultStatus);
-
-impl core::fmt::Display for NotFamilySafe {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "source is not family-safe: {:?}", self.0)
-    }
+pub struct AdultSource<'a> {
+    source: &'a Source,
 }
 
-impl std::error::Error for NotFamilySafe {}
-
-impl<'a> TryFrom<&'a Source> for FamilySource<'a> {
-    type Error = NotFamilySafe;
-
-    fn try_from(source: &'a Source) -> Result<Self, Self::Error> {
-        match source.effective_status() {
-            AdultStatus::NonAdult => Ok(Self { source }),
-            other => Err(NotFamilySafe(other)),
-        }
+impl<'a> AdultSource<'a> {
+    /// The underlying source.
+    #[must_use]
+    pub fn source(&self) -> &'a Source {
+        self.source
     }
 }
 
@@ -110,45 +189,75 @@ impl<'a> TryFrom<&'a Source> for FamilySource<'a> {
 mod tests {
     use super::*;
 
-    fn source(status: AdultStatus, manual_override: Option<AdultStatus>) -> Source {
-        Source {
-            name: "example".to_owned(),
-            api_url: "https://example.invalid/api".to_owned(),
-            adult_status: status,
-            manual_override,
-        }
+    fn source(status: AdultStatus) -> Source {
+        Source::new(
+            "example".to_owned(),
+            "https://example.invalid/api".to_owned(),
+            status,
+        )
     }
 
     #[test]
-    fn only_non_adult_enters_family() {
-        assert!(FamilySource::try_from(&source(AdultStatus::NonAdult, None)).is_ok());
+    fn only_non_adult_group_enters_family() {
+        assert!(
+            SourceGroup::single(source(AdultStatus::NonAdult))
+                .family_pick()
+                .is_some()
+        );
         for status in [
             AdultStatus::AdultOnly,
             AdultStatus::Mixed,
             AdultStatus::Unknown,
         ] {
-            assert!(FamilySource::try_from(&source(status, None)).is_err());
+            assert!(SourceGroup::single(source(status)).family_pick().is_none());
         }
     }
 
     #[test]
-    fn manual_override_wins_both_ways() {
-        let cleared = source(AdultStatus::Unknown, Some(AdultStatus::NonAdult));
-        assert!(FamilySource::try_from(&cleared).is_ok());
-        let flagged = source(AdultStatus::NonAdult, Some(AdultStatus::Mixed));
-        assert!(FamilySource::try_from(&flagged).is_err());
+    fn mixed_member_blocks_clean_variant_from_family() {
+        // The best variant looks NonAdult, but a Mixed mirror variant
+        // makes the whole group mixed: no family pick.
+        let group = SourceGroup::new(vec![
+            source(AdultStatus::NonAdult),
+            source(AdultStatus::Mixed),
+        ]);
+        assert_eq!(group.effective_status(), AdultStatus::Mixed);
+        assert!(group.family_pick().is_none());
+        assert!(group.adult_pick().is_none());
     }
 
     #[test]
-    fn group_status_is_strictest_member() {
-        let group = [
-            AdultStatus::NonAdult,
-            AdultStatus::Unknown,
-            AdultStatus::NonAdult,
-        ];
-        let status = group
-            .into_iter()
-            .fold(AdultStatus::NonAdult, AdultStatus::strictest);
-        assert_eq!(status, AdultStatus::Unknown);
+    fn manual_override_wins_both_ways() {
+        let mut cleared = source(AdultStatus::Unknown);
+        cleared.set_manual_override(Some(AdultStatus::NonAdult));
+        assert!(SourceGroup::single(cleared).family_pick().is_some());
+
+        let mut flagged = source(AdultStatus::NonAdult);
+        flagged.set_manual_override(Some(AdultStatus::Mixed));
+        assert!(SourceGroup::single(flagged).family_pick().is_none());
+    }
+
+    #[test]
+    fn group_status_uses_effective_status() {
+        // Raw statuses are all NonAdult; the override makes one Mixed.
+        let mut overridden = source(AdultStatus::NonAdult);
+        overridden.set_manual_override(Some(AdultStatus::Mixed));
+        let group = SourceGroup::new(vec![source(AdultStatus::NonAdult), overridden]);
+        assert_eq!(group.effective_status(), AdultStatus::Mixed);
+        assert!(group.family_pick().is_none());
+    }
+
+    #[test]
+    fn adult_pick_only_for_adult_only_group() {
+        assert!(
+            SourceGroup::single(source(AdultStatus::AdultOnly))
+                .adult_pick()
+                .is_some()
+        );
+        assert!(
+            SourceGroup::single(source(AdultStatus::Mixed))
+                .adult_pick()
+                .is_none()
+        );
     }
 }

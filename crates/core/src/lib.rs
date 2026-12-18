@@ -4,4 +4,4 @@
 pub mod net;
 pub mod source;
 
-pub use source::{AdultStatus, FamilySource, Source};
+pub use source::{AdultSource, AdultStatus, FamilySource, Source, SourceGroup};

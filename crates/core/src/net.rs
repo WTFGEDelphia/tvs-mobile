@@ -23,7 +23,7 @@ pub fn is_globally_routable(addr: IpAddr) -> bool {
 }
 
 // One row per registry entry reads better than nested or-patterns.
-#[allow(clippy::unnested_or_patterns)]
+#[expect(clippy::unnested_or_patterns, reason = "one row per registry entry")]
 fn v4_is_global(addr: Ipv4Addr) -> bool {
     let [a, b, c, _] = addr.octets();
     !matches!(
@@ -46,7 +46,7 @@ fn v4_is_global(addr: Ipv4Addr) -> bool {
     )
 }
 
-#[allow(clippy::unnested_or_patterns)]
+#[expect(clippy::unnested_or_patterns, reason = "one row per registry entry")]
 fn v6_is_global(addr: Ipv6Addr) -> bool {
     let seg = addr.segments();
     // Embedded-IPv4 transition forms are judged by the embedded address.
@@ -56,12 +56,9 @@ fn v6_is_global(addr: Ipv6Addr) -> bool {
     }
     if seg[0] == 0x2002 {
         // 2002::/16 6to4; embedded v4 sits in segments 1..3.
-        let v4 = Ipv4Addr::new(
-            (seg[1] >> 8) as u8,
-            (seg[1] & 0xff) as u8,
-            (seg[2] >> 8) as u8,
-            (seg[2] & 0xff) as u8,
-        );
+        let [a, b] = seg[1].to_be_bytes();
+        let [c, d] = seg[2].to_be_bytes();
+        let v4 = Ipv4Addr::new(a, b, c, d);
         return v4_is_global(v4);
     }
     !matches!(
@@ -69,8 +66,12 @@ fn v6_is_global(addr: Ipv6Addr) -> bool {
         [0, 0, 0, 0, 0, 0, _, _]                 // ::/96 IPv4-compatible (incl. ::, ::1)
         | [0x0064, 0xff9b, 0x0001, _, _, _, _, _] // 64:ff9b:1::/48 local-use NAT64
         | [0x0100, 0, 0, 0, _, _, _, _]           // 100::/64 discard-only
-        | [0x2001, 0x0000..=0x01ff, _, _, _, _, _, _] // 2001::/23 IETF special
+        | [0x0100, 0, 0, 0x0001, _, _, _, _]      // 100:0:0:1::/64 dummy prefix (RFC 9780)
+        | [0x2001, 0x0000..=0x01ff, _, _, _, _, _, _] // 2001::/23 IETF special; whole block denied on purpose even though
+        // some sub-ranges (AMT, AS112, ORCHIDv2) are globally reachable —
+        // no CMS source lives there, conservative is fine
         | [0x2001, 0x0db8, _, _, _, _, _, _]      // 2001:db8::/32 documentation
+        | [0x3fff, 0x0000..=0x0fff, _, _, _, _, _, _] // 3fff::/20 documentation (RFC 9637)
         | [0x5f00, _, _, _, _, _, _, _]           // 5f00::/16 SRv6 SIDs
         | [0xfc00..=0xfdff, _, _, _, _, _, _, _]  // fc00::/7 unique-local
         | [0xfe80..=0xfebf, _, _, _, _, _, _, _]  // fe80::/10 link-local
@@ -80,12 +81,9 @@ fn v6_is_global(addr: Ipv6Addr) -> bool {
 }
 
 fn embedded_v4(seg: &[u16; 8]) -> Ipv4Addr {
-    Ipv4Addr::new(
-        (seg[6] >> 8) as u8,
-        (seg[6] & 0xff) as u8,
-        (seg[7] >> 8) as u8,
-        (seg[7] & 0xff) as u8,
-    )
+    let [a, b] = seg[6].to_be_bytes();
+    let [c, d] = seg[7].to_be_bytes();
+    Ipv4Addr::new(a, b, c, d)
 }
 
 #[cfg(test)]
@@ -141,6 +139,8 @@ mod tests {
             "::7f00:1",
             "64:ff9b:1::1",
             "100::1",
+            "100:0:0:1::1",
+            "3fff::1",
             "2001::1",
             "2001:db8::1",
             "5f00::1",

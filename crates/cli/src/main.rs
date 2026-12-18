@@ -15,6 +15,8 @@ fn main() -> ExitCode {
         }
         Some("healthcheck") => {
             // Placeholder until the server lands: the process itself is up.
+            // Do not wire this to a Docker HEALTHCHECK yet — it would
+            // report healthy for a server that does not exist.
             println!("ok");
             ExitCode::SUCCESS
         }
