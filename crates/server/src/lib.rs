@@ -29,7 +29,9 @@ use serde_json::{Value, json};
 use tvs_mobile_adapters::{Client, Scope, render_filtered, render_scored};
 use tvs_mobile_core::{AdultStatus, SourceGroup};
 use tvs_mobile_probe::SpeedTier;
-use tvs_mobile_store::{Store, ct_eq, now_unix, random_hex, sha256_hex};
+use tvs_mobile_store::{
+    SeedRecord, SeedSource, Store, ct_eq, merge_seeds, now_unix, random_hex, sha256_hex,
+};
 
 /// Refresh callback supplied by the CLI: fetch seeds, aggregate, probe,
 /// persist, and push the new data into [`AppState::set_data`]. Returns a
@@ -52,6 +54,9 @@ pub struct ServerSettings {
     /// from the admin origin (separate domains). The admin page uses
     /// it to build subscription links; empty means same origin.
     pub public_base_url: String,
+    /// Seeds declared in the config file; the admin API merges them
+    /// with DB-managed seeds (DB wins on name clash).
+    pub config_seeds: Vec<SeedRecord>,
 }
 
 /// In-memory serving data, swapped wholesale on each refresh.
@@ -289,6 +294,8 @@ pub fn admin_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/subscriptions/tokens/{id}", delete(revoke_token))
         .route("/api/v1/overrides", put(set_override))
+        .route("/api/v1/seeds", get(list_seeds).post(create_seed))
+        .route("/api/v1/seeds/{name}", delete(delete_seed))
         .with_state(state)
 }
 
@@ -658,6 +665,157 @@ async fn sources(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Resp
     Json(json!({ "sources": out })).into_response()
 }
 
+fn seed_json(seed: &SeedRecord, source: SeedSource) -> Value {
+    json!({
+        "name": seed.name,
+        "url": seed.url,
+        "format": seed.format,
+        "tier": seed.tier,
+        "subtract": seed.subtract,
+        "enabled": seed.enabled,
+        "source": source.as_str(),
+    })
+}
+
+async fn list_seeds(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_auth(&state, &headers, false) {
+        return response;
+    }
+    match state.store.list_seeds() {
+        Ok(db) => {
+            let seeds: Vec<Value> = merge_seeds(&state.settings.config_seeds, &db)
+                .iter()
+                .map(|(seed, source)| seed_json(seed, *source))
+                .collect();
+            Json(json!({ "seeds": seeds })).into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SeedBody {
+    name: String,
+    url: String,
+    format: String,
+    #[serde(default)]
+    tier: Option<String>,
+    #[serde(default)]
+    subtract: Option<String>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn create_seed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<SeedBody>,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers, true) {
+        return response;
+    }
+    let name = body.name.trim().to_owned();
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "seed name must be 1-64 chars of [A-Za-z0-9._-]",
+        );
+    }
+    let url = body.url.trim().to_owned();
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2048 {
+        return json_error(StatusCode::BAD_REQUEST, "seed url must be http(s)");
+    }
+    if !matches!(
+        body.format.as_str(),
+        "libretv" | "lunatv" | "tvbox" | "plain"
+    ) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "format must be libretv|lunatv|tvbox|plain",
+        );
+    }
+    let tier = body.tier.unwrap_or_else(|| "unknown".to_owned());
+    if !matches!(tier.as_str(), "non_adult" | "adult" | "mixed" | "unknown") {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "tier must be non_adult|adult|mixed|unknown",
+        );
+    }
+    let subtract = body
+        .subtract
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(target) = &subtract {
+        if target == &name {
+            return json_error(StatusCode::BAD_REQUEST, "subtract cannot reference itself");
+        }
+        let db = state.store.list_seeds().unwrap_or_default();
+        let known = merge_seeds(&state.settings.config_seeds, &db)
+            .iter()
+            .any(|(seed, _)| &seed.name == target);
+        if !known {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "subtract references an unknown seed",
+            );
+        }
+    }
+    let seed = SeedRecord {
+        name,
+        url,
+        format: body.format,
+        tier,
+        subtract,
+        enabled: body.enabled,
+    };
+    match state.store.upsert_seed(&seed, now_unix()) {
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(json!({ "seed": seed_json(&seed, SeedSource::Db) })),
+        )
+            .into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn delete_seed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(response) = require_auth(&state, &headers, true) {
+        return response;
+    }
+    match state.store.delete_seed(&name) {
+        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(false) => {
+            if state
+                .settings
+                .config_seeds
+                .iter()
+                .any(|seed| seed.name == name)
+            {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    "config seed: edit the config file to remove it",
+                )
+            } else {
+                json_error(StatusCode::NOT_FOUND, "no such seed")
+            }
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
 async fn refresh(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(response) = require_auth(&state, &headers, true) {
         return response;
@@ -820,6 +978,14 @@ mod tests {
                 probe_adult: true,
                 vantage: "oci".to_owned(),
                 public_base_url: String::new(),
+                config_seeds: vec![SeedRecord {
+                    name: "cfg".to_owned(),
+                    url: "https://cfg.invalid/x.json".to_owned(),
+                    format: "lunatv".to_owned(),
+                    tier: "non_adult".to_owned(),
+                    subtract: None,
+                    enabled: true,
+                }],
             },
             sha256_hex(ADMIN.as_bytes()),
         );
@@ -850,6 +1016,102 @@ mod tests {
             .await
             .unwrap();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn seeds_api_auth_validation_and_merge() {
+        let (state, _, _) = fixture(true);
+        let app = admin_router(state);
+        let auth = format!("Bearer {ADMIN}");
+        // Unauthenticated list is rejected.
+        let response = app
+            .clone()
+            .oneshot(Request::get("/api/v1/seeds").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        // Config seed is listed with source=config.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/seeds")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        assert!(text.contains("\"cfg\"") && text.contains("\"config\""));
+        // Invalid format / subtract are rejected.
+        for body in [
+            r#"{"name":"x","url":"https://x.invalid/a","format":"bogus"}"#,
+            r#"{"name":"x","url":"ftp://x.invalid/a","format":"lunatv"}"#,
+            r#"{"name":"x","url":"https://x.invalid/a","format":"lunatv","subtract":"nope"}"#,
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/seeds")
+                        .header(header::AUTHORIZATION, &auth)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+        }
+        // Create a DB seed overriding the config name, then delete it;
+        // deleting a pure config seed is a 400.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/seeds")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"name":"cfg","url":"https://new.invalid/a.json","format":"libretv","tier":"mixed"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/seeds")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let text = body_text(response).await;
+        assert!(text.contains("new.invalid") && text.contains("\"db\""));
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/v1/seeds/cfg")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .oneshot(
+                Request::delete("/api/v1/seeds/cfg")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
