@@ -3,6 +3,15 @@ name: Security (advisories)
 # Scheduled, non-blocking: advisories change without code changes, so
 # they are checked weekly against dev instead of gating every PR.
 # A failure here does not block merges; it surfaces as a failed run.
+#
+# Caveats:
+# - GitHub auto-disables scheduled workflows in public repos after
+#   60 days without repository activity, silently (no failure mail).
+#   If the project goes quiet, re-enable this workflow manually and
+#   check the Actions tab; a green history is not proof it still runs.
+# - The checkout below pins ref: dev because implementation lives on
+#   dev (main holds only README/LICENSE/CI). If the branch model ever
+#   changes, point this at the branch that carries Cargo.toml.
 on:
   schedule:
     - cron: "17 3 * * 1"
