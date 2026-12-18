@@ -76,7 +76,7 @@ struct Entry<'a> {
     adult: bool,
 }
 
-fn entries(groups: &[SourceGroup], scope: Scope) -> Vec<Entry<'_>> {
+fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_>> {
     let mut out = Vec::new();
     for group in groups {
         match scope {
@@ -125,13 +125,29 @@ fn entries(groups: &[SourceGroup], scope: Scope) -> Vec<Entry<'_>> {
             },
         }
     }
+    // XML CMS (type 0) only makes sense in TVBox documents; LibreTV and
+    // LunaTV speak JSON only.
+    if client != Client::TvBox {
+        out.retain(|e| e.source.site_type() != Some(0));
+    }
     out
+}
+
+/// Stable per-source key: FNV-1a of the api URL, so client history and
+/// favorites survive list reordering.
+fn stable_key(api_url: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in api_url.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("tvs_{hash:016x}")
 }
 
 /// Render one subscription document.
 #[must_use]
 pub fn render(groups: &[SourceGroup], client: Client, scope: Scope) -> String {
-    let entries = entries(groups, scope);
+    let entries = entries(groups, scope, client);
     match client {
         Client::LibreTv => {
             // LibreTV truncates beyond 100 sources; cap explicitly.
@@ -154,17 +170,16 @@ pub fn render(groups: &[SourceGroup], client: Client, scope: Scope) -> String {
             // a name prefix on adult entries in mixed documents.
             let sites: Vec<Value> = entries
                 .iter()
-                .enumerate()
-                .map(|(i, e)| {
+                .map(|e| {
                     let name = if e.adult && scope == Scope::All {
                         format!("[成人] {}", e.source.name())
                     } else {
                         e.source.name().to_owned()
                     };
                     json!({
-                        "key": format!("tvs_{i}"),
+                        "key": stable_key(e.source.api_url()),
                         "name": name,
-                        "type": 1,
+                        "type": e.source.site_type().unwrap_or(1),
                         "api": e.source.api_url(),
                         "searchable": 1,
                         "quickSearch": 1,
@@ -177,15 +192,17 @@ pub fn render(groups: &[SourceGroup], client: Client, scope: Scope) -> String {
         }
         Client::LunaTv => {
             let mut api_site = serde_json::Map::new();
-            for (i, e) in entries.iter().enumerate() {
-                api_site.insert(
-                    format!("tvs_{i}"),
-                    json!({
-                        "name": e.source.name(),
-                        "api": e.source.api_url(),
-                        "detail": e.source.api_url(),
-                    }),
-                );
+            for e in &entries {
+                // detail only when upstream provided one: LunaTV scrapes
+                // it as HTML whenever it is non-empty.
+                let mut site = json!({
+                    "name": e.source.name(),
+                    "api": e.source.api_url(),
+                });
+                if let Some(detail) = e.source.detail_url() {
+                    site["detail"] = json!(detail);
+                }
+                api_site.insert(stable_key(e.source.api_url()), site);
             }
             let doc = json!({ "cache_time": 7200, "api_site": api_site });
             base58_encode(doc.to_string().as_bytes())
@@ -215,6 +232,7 @@ mod tests {
                 {"name":"adult","api":"https://b.invalid/api","isAdult":true}
             ]}"#
             .to_vec(),
+            base_url: None,
         };
         // clean is Unknown-tier here; promote via a family seed instead.
         let family = SeedInput {
@@ -223,6 +241,7 @@ mod tests {
             tier: AdultStatus::NonAdult,
             subtract: None,
             payload: br#"{"sources":[{"name":"clean","api":"https://a.invalid/api"}]}"#.to_vec(),
+            base_url: None,
         };
         let (groups, errors) = aggregate(&[seed, family]);
         assert_eq!(errors, [] as [std::string::String; 0]);

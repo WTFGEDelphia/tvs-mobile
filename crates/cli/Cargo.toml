@@ -21,4 +21,4 @@ serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 tvs-mobile-adapters = { version = "0.1.0", path = "../adapters" }
 tvs-mobile-core = { version = "0.1.0", path = "../core" }
-ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "gzip"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "gzip", "rustls-webpki-roots"] }

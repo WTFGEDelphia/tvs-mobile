@@ -15,6 +15,10 @@ pub struct RawSource {
     /// 🔞 name prefix). Absence means nothing — upstream flags are
     /// systematically false.
     pub explicit_adult: bool,
+    /// Upstream detail-page URL, passed through only when present.
+    pub detail_url: Option<String>,
+    /// `TVBox` site type (0 = XML CMS, 1 = JSON CMS), when known.
+    pub site_type: Option<i64>,
 }
 
 /// Supported seed formats.
@@ -49,11 +53,20 @@ impl Format {
 /// # Errors
 /// Returns a message when the document does not match the format.
 pub fn parse(format: Format, text: &str) -> Result<Vec<RawSource>, String> {
+    parse_detailed(format, text).map(|(sources, _)| sources)
+}
+
+/// Like [`parse`], plus human-readable notes about skipped entries
+/// (e.g. type-3 spider sites) for the operator log.
+///
+/// # Errors
+/// Returns a message when the document does not match the format.
+pub fn parse_detailed(format: Format, text: &str) -> Result<(Vec<RawSource>, Vec<String>), String> {
     match format {
-        Format::LibreTv => parse_libretv(text),
-        Format::LunaTv => parse_lunatv(text),
+        Format::LibreTv => parse_libretv(text).map(|s| (s, Vec::new())),
+        Format::LunaTv => parse_lunatv(text).map(|s| (s, Vec::new())),
         Format::TvBox => parse_tvbox(text),
-        Format::Plain => Ok(parse_plain(text)),
+        Format::Plain => Ok((parse_plain(text), Vec::new())),
     }
 }
 
@@ -65,7 +78,8 @@ fn json_value(text: &str) -> Result<Value, String> {
 
 fn raw(name: &str, api: &str, explicit_adult: bool) -> Option<RawSource> {
     let api = api.trim();
-    if !(api.starts_with("http://") || api.starts_with("https://")) {
+    let relative = api.starts_with("./") || api.starts_with("../") || api.starts_with('/');
+    if !(api.starts_with("http://") || api.starts_with("https://") || relative) {
         return None;
     }
     let name = name.trim();
@@ -77,6 +91,8 @@ fn raw(name: &str, api: &str, explicit_adult: bool) -> Option<RawSource> {
         },
         api_url: api.to_owned(),
         explicit_adult: explicit_adult || name.contains('🔞'),
+        detail_url: None,
+        site_type: None,
     })
 }
 
@@ -89,17 +105,27 @@ fn parse_libretv(text: &str) -> Result<Vec<RawSource>, String> {
     Ok(sources
         .iter()
         .filter_map(|s| {
-            raw(
+            let mut source = raw(
                 s.get("name")?.as_str()?,
                 s.get("api")?.as_str()?,
                 s.get("isAdult").and_then(Value::as_bool).unwrap_or(false),
-            )
+            )?;
+            source.detail_url = s
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned);
+            Some(source)
         })
         .collect())
 }
 
 fn parse_lunatv(text: &str) -> Result<Vec<RawSource>, String> {
     let trimmed = text.trim();
+    // Base58 decode is O(n^2); a LunaTV document is small by nature.
+    if trimmed.len() > 256 * 1024 {
+        return Err("lunatv: payload over 256 KiB cap".to_owned());
+    }
     let json = if trimmed.starts_with('{') {
         trimmed.to_owned()
     } else {
@@ -114,23 +140,46 @@ fn parse_lunatv(text: &str) -> Result<Vec<RawSource>, String> {
         .ok_or("lunatv: missing api_site{}")?;
     Ok(api_site
         .values()
-        .filter_map(|s| raw(s.get("name")?.as_str()?, s.get("api")?.as_str()?, false))
+        .filter_map(|s| {
+            let mut source = raw(s.get("name")?.as_str()?, s.get("api")?.as_str()?, false)?;
+            source.detail_url = s
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned);
+            Some(source)
+        })
         .collect())
 }
 
-fn parse_tvbox(text: &str) -> Result<Vec<RawSource>, String> {
+fn parse_tvbox(text: &str) -> Result<(Vec<RawSource>, Vec<String>), String> {
     let value = json_value(text)?;
     let sites = value
         .get("sites")
         .and_then(Value::as_array)
         .ok_or("tvbox: missing sites[]")?;
-    Ok(sites
-        .iter()
-        // type 3 sites need a spider jar: recorded nowhere, never fetched
-        // or executed; they simply do not enter aggregation.
-        .filter(|s| s.get("type").and_then(Value::as_i64) != Some(3))
-        .filter_map(|s| raw(s.get("name")?.as_str()?, s.get("api")?.as_str()?, false))
-        .collect())
+    let mut notes = Vec::new();
+    let mut out = Vec::new();
+    for site in sites {
+        let site_type = site.get("type").and_then(Value::as_i64);
+        if site_type == Some(3) {
+            // Spider-jar site: never downloaded or executed.
+            notes.push(format!(
+                "skipped type-3 spider site {}",
+                site.get("name").and_then(Value::as_str).unwrap_or("?")
+            ));
+            continue;
+        }
+        if let (Some(name), Some(api)) = (
+            site.get("name").and_then(Value::as_str),
+            site.get("api").and_then(Value::as_str),
+        ) && let Some(mut source) = raw(name, api, false)
+        {
+            source.site_type = site_type;
+            out.push(source);
+        }
+    }
+    Ok((out, notes))
 }
 
 fn parse_plain(text: &str) -> Vec<RawSource> {

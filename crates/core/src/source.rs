@@ -55,6 +55,8 @@ pub struct Source {
     api_url: String,
     adult_status: AdultStatus,
     manual_override: Option<AdultStatus>,
+    detail_url: Option<String>,
+    site_type: Option<i64>,
 }
 
 impl Source {
@@ -70,6 +72,8 @@ impl Source {
             api_url: api_url.into(),
             adult_status,
             manual_override: None,
+            detail_url: None,
+            site_type: None,
         }
     }
 
@@ -83,6 +87,29 @@ impl Source {
     #[must_use]
     pub fn api_url(&self) -> &str {
         &self.api_url
+    }
+
+    /// Upstream detail-page URL, when the seed provided one. Never
+    /// synthesized: some clients scrape it as HTML when present.
+    #[must_use]
+    pub fn detail_url(&self) -> Option<&str> {
+        self.detail_url.as_deref()
+    }
+
+    /// Attach the upstream detail-page URL.
+    pub fn set_detail_url(&mut self, detail_url: Option<String>) {
+        self.detail_url = detail_url;
+    }
+
+    /// `TVBox` site type (0 = XML CMS, 1 = JSON CMS), when known.
+    #[must_use]
+    pub fn site_type(&self) -> Option<i64> {
+        self.site_type
+    }
+
+    /// Record the `TVBox` site type.
+    pub fn set_site_type(&mut self, site_type: Option<i64>) {
+        self.site_type = site_type;
     }
 
     /// Set or clear the operator's manual override. Once a source is in
@@ -183,10 +210,13 @@ impl<'a> FamilyGroup<'a> {
     /// Never in practice: construction guarantees a non-empty group.
     #[must_use]
     pub fn best_by(&self, score: impl Fn(&Source) -> i64) -> FamilySource<'a> {
+        // rev first: max_by_key returns the last maximum on ties, and
+        // the contract is first member wins ties.
         let source = self
             .group
             .members
             .iter()
+            .rev()
             .max_by_key(|source| score(source))
             .expect("family group is non-empty by construction");
         FamilySource { source }
@@ -216,6 +246,7 @@ impl<'a> AdultGroup<'a> {
             .group
             .members
             .iter()
+            .rev()
             .max_by_key(|source| score(source))
             .expect("adult group is non-empty by construction");
         AdultSource { source }
@@ -334,6 +365,16 @@ mod tests {
         // A different vantage may rank the same group the other way.
         let pick = family.best_by(|s| if s.name() == "slow" { 10 } else { 1 });
         assert_eq!(pick.source().name(), "slow");
+    }
+
+    #[test]
+    fn best_by_ties_keep_first_member() {
+        let group = SourceGroup::new(vec![
+            Source::new("first", "https://a.invalid/1", AdultStatus::NonAdult),
+            Source::new("second", "https://a.invalid/2", AdultStatus::NonAdult),
+        ]);
+        let pick = group.family().unwrap().best_by(|_| 0);
+        assert_eq!(pick.source().name(), "first");
     }
 
     #[test]

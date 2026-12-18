@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use tvs_mobile_core::{AdultStatus, Source, SourceGroup};
 
-use crate::parse::{Format, parse};
+use crate::parse::{Format, parse_detailed};
 use crate::unpack::unpack;
 
 /// One configured seed with its fetched payload.
@@ -27,6 +27,8 @@ pub struct SeedInput {
     pub subtract: Option<String>,
     /// Raw fetched payload.
     pub payload: Vec<u8>,
+    /// Seed URL, for resolving relative api paths (`FongMi` fix).
+    pub base_url: Option<String>,
 }
 
 /// Parse, tag, de-duplicate and group all seeds. A failing seed is
@@ -35,8 +37,11 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
     let mut errors = Vec::new();
     let mut parsed: HashMap<&str, Vec<crate::RawSource>> = HashMap::new();
     for seed in seeds {
-        match unpack(&seed.payload).and_then(|text| parse(seed.format, &text)) {
-            Ok(sources) => {
+        match unpack(&seed.payload).and_then(|text| parse_detailed(seed.format, &text)) {
+            Ok((sources, notes)) => {
+                for note in notes {
+                    errors.push(format!("seed {}: {note}", seed.name));
+                }
                 parsed.insert(&seed.name, sources);
             }
             Err(e) => errors.push(format!("seed {}: {e}", seed.name)),
@@ -56,7 +61,8 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
             .map(|list| list.iter().map(|s| normalize_url(&s.api_url)).collect())
             .unwrap_or_default();
         for raw in sources {
-            let key = normalize_url(&raw.api_url);
+            let api_url = resolve_relative(seed.base_url.as_deref(), &raw.api_url);
+            let key = normalize_url(&api_url);
             let mut status = seed.tier;
             if seed.subtract.is_some() && !subtracted.contains(&key) {
                 status = AdultStatus::AdultOnly;
@@ -69,20 +75,29 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
                 status = AdultStatus::AdultOnly;
             }
             let entry = by_url.entry(key).or_insert_with(|| {
-                (
-                    Source::new(raw.name.clone(), raw.api_url.clone(), status),
-                    HashMap::new(),
-                )
+                let mut source = Source::new(raw.name.clone(), api_url.clone(), status);
+                source.set_detail_url(raw.detail_url.clone());
+                source.set_site_type(raw.site_type);
+                (source, HashMap::new())
             });
             // Same endpoint from several seeds: adult evidence wins, but
             // Unknown is absence of evidence and must not override a
             // confirmed NonAdult from a family-tier seed.
             let merged = merge_status(entry.0.effective_status(), status);
-            entry.0 = Source::new(
+            let mut replaced = Source::new(
                 entry.0.name().to_owned(),
                 entry.0.api_url().to_owned(),
                 merged,
             );
+            replaced.set_detail_url(
+                entry
+                    .0
+                    .detail_url()
+                    .map(str::to_owned)
+                    .or_else(|| raw.detail_url.clone()),
+            );
+            replaced.set_site_type(entry.0.site_type().or(raw.site_type));
+            entry.0 = replaced;
             *entry.1.entry(raw.name.clone()).or_default() += 1;
         }
     }
@@ -94,7 +109,10 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
             .into_iter()
             .max_by_key(|(_, count)| *count)
             .map_or_else(|| source.name().to_owned(), |(name, _)| name);
-        let source = Source::new(name, source.api_url().to_owned(), source.effective_status());
+        let mut renamed = Source::new(name, source.api_url().to_owned(), source.effective_status());
+        renamed.set_detail_url(source.detail_url().map(str::to_owned));
+        renamed.set_site_type(source.site_type());
+        let source = renamed;
         groups
             .entry(host_of(source.api_url()))
             .or_default()
@@ -113,6 +131,36 @@ fn merge_status(a: AdultStatus, b: AdultStatus) -> AdultStatus {
         (NonAdult, _) | (_, NonAdult) => NonAdult,
         _ => Unknown,
     }
+}
+
+/// Resolve a relative api path against the seed URL (`FongMi` fix).
+fn resolve_relative(base_url: Option<&str>, api_url: &str) -> String {
+    if api_url.starts_with("http://") || api_url.starts_with("https://") {
+        return api_url.to_owned();
+    }
+    let Some(base) = base_url else {
+        return api_url.to_owned();
+    };
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return api_url.to_owned();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if let Some(path) = api_url.strip_prefix('/') {
+        return format!("{scheme}://{authority}/{path}");
+    }
+    // ./ or ../ relative to the seed's directory.
+    let mut segments: Vec<&str> = rest.split('/').skip(1).collect();
+    segments.pop(); // seed file name
+    for part in api_url.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                segments.pop();
+            }
+            other => segments.push(other),
+        }
+    }
+    format!("{scheme}://{authority}/{}", segments.join("/"))
 }
 
 /// Normalize for de-duplication: lowercase scheme/host, drop default
@@ -149,10 +197,8 @@ fn host_of(url: &str) -> String {
             host
         }
     });
-    host.to_ascii_lowercase()
-        .strip_prefix("www.")
-        .unwrap_or(host)
-        .to_owned()
+    let host = host.to_ascii_lowercase();
+    host.strip_prefix("www.").unwrap_or(&host).to_owned()
 }
 
 #[cfg(test)]
@@ -166,6 +212,7 @@ mod tests {
             tier,
             subtract: subtract.map(str::to_owned),
             payload: json.as_bytes().to_vec(),
+            base_url: None,
         }
     }
 

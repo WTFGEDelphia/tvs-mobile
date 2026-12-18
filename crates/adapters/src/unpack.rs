@@ -3,7 +3,7 @@
 //! Dispatch order follows the `FongMi` decoder and the order itself is the
 //! logic: strict JSON first, then `**` base64 (image steganography — a
 //! real JPEG with `**` + base64 config appended, so image magic must not
-//! short-circuit before the base64 check), then `2423`/`2324` AES-CBC
+//! short-circuit before the base64 check), then `2423` AES-CBC
 //! with the key embedded in the payload. BOM and gzip are handled before
 //! dispatch. Spider jars are never downloaded or executed anywhere in
 //! this crate.
@@ -25,7 +25,7 @@ pub fn unpack(raw: &[u8]) -> Result<String, String> {
     }
     let raw = strip_bom(raw);
     let raw = gunzip_maybe(raw)?;
-    let text = String::from_utf8_lossy(&raw).into_owned();
+    let text = decode_text(&raw);
     let trimmed = text.trim();
 
     // Strict JSON (or JSON5, checked by the parser) passes through.
@@ -33,18 +33,30 @@ pub fn unpack(raw: &[u8]) -> Result<String, String> {
         return Ok(text);
     }
     // Base64 wrapper, including image steganography: take everything
-    // after the last `**` marker.
+    // after the last `**` marker. The decoded text must look like a
+    // config (JSON or a 2423 AES payload); otherwise this was probably
+    // Markdown bold text and the original payload stands. FongMi chains
+    // the steps: base64 first, then the 2423 check on the result.
     if let Some(idx) = text.rfind("**") {
         let encoded: String = text[idx + 2..]
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        if let Ok(decoded) = STANDARD.decode(&encoded) {
-            return finish(decoded);
+        if let Ok(decoded) = STANDARD.decode(&encoded)
+            && let Ok(decoded) = finish(&decoded)
+        {
+            let inner = decoded.trim();
+            if inner.starts_with('{') {
+                return Ok(decoded);
+            }
+            if inner.starts_with("2423") {
+                return aes_unpack(inner);
+            }
         }
+        return Ok(text);
     }
-    // AES-CBC wrapper: hex payload starting with 2423 ("$#") or 2324.
-    if trimmed.starts_with("2423") || trimmed.starts_with("2324") {
+    // AES-CBC wrapper: hex payload starting with 2423 ("$#").
+    if trimmed.starts_with("2423") {
         return aes_unpack(trimmed);
     }
     // Plain base64 of the whole document.
@@ -59,11 +71,19 @@ pub fn unpack(raw: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
-fn finish(decoded: Vec<u8>) -> Result<String, String> {
+fn finish(decoded: &[u8]) -> Result<String, String> {
     if decoded.len() > MAX_PAYLOAD {
         return Err("unpacked payload too large".to_owned());
     }
-    String::from_utf8(decoded).map_err(|_| "unpacked payload is not UTF-8".to_owned())
+    Ok(decode_text(decoded))
+}
+
+/// UTF-8 when valid, GBK otherwise (plenty of CMS configs are GBK).
+fn decode_text(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(text) => text.to_owned(),
+        Err(_) => encoding_rs::GBK.decode(raw).0.into_owned(),
+    }
 }
 
 fn strip_bom(raw: &[u8]) -> &[u8] {
@@ -86,38 +106,50 @@ fn gunzip_maybe(raw: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `FongMi` AES format: the payload is hex; decoded it reads
-/// `$#<key>#$<base64 ciphertext>` (or the mirrored marker order), and the
-/// cipher is AES-128-CBC with PKCS7 padding and the key as IV. This is
-/// format compatibility, not security — the key travels with the payload.
+/// `FongMi` AES format (Decoder.cbc): the whole payload is hex. Decoded
+/// and lowercased, the key sits between `$#` and `#$`, padded with `0`
+/// to 16 chars; the IV is the last 13 chars of the decoded string,
+/// padded the same way. The ciphertext is hex, located after the `2324`
+/// marker and before the last 26 hex chars. AES-128-CBC, PKCS5 padding.
+/// Format compatibility, not security — the key travels with the payload.
 fn aes_unpack(hex: &str) -> Result<String, String> {
     use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 
-    let bytes = hex_decode(hex).ok_or("aes payload is not hex")?;
-    let text = String::from_utf8(bytes).map_err(|_| "aes payload is not UTF-8".to_owned())?;
-    let (key, encoded) = extract_key(&text).ok_or("aes payload has no embedded key")?;
-    if key.len() != 16 {
-        return Err("aes key is not 16 bytes".to_owned());
+    let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded_bytes = hex_decode(&hex).ok_or("aes payload is not hex")?;
+    let decoded = String::from_utf8_lossy(&decoded_bytes).to_lowercase();
+    let key_start = decoded.find("$#").ok_or("aes payload has no key")? + 2;
+    let key_end = decoded[key_start..]
+        .find("#$")
+        .map(|i| key_start + i)
+        .ok_or("aes payload has no key terminator")?;
+    let key = pad_end(&decoded[key_start..key_end]);
+    if decoded.len() < 13 {
+        return Err("aes payload too short for IV".to_owned());
     }
-    let mut buf = STANDARD
-        .decode(encoded.trim())
-        .map_err(|_| "aes ciphertext is not base64".to_owned())?;
-    let plain = cbc::Decryptor::<aes::Aes128>::new(key.as_bytes().into(), key.as_bytes().into())
+    let iv = pad_end(&decoded[decoded.len() - 13..]);
+    let cipher_start = hex
+        .find("2324")
+        .map(|i| i + 4)
+        .ok_or("aes payload has no ciphertext marker")?;
+    let cipher_end = hex.len().checked_sub(26).ok_or("aes payload too short")?;
+    if cipher_start >= cipher_end {
+        return Err("aes ciphertext is empty".to_owned());
+    }
+    let mut buf = hex_decode(&hex[cipher_start..cipher_end]).ok_or("aes ciphertext is not hex")?;
+    let plain = cbc::Decryptor::<aes::Aes128>::new(key.as_bytes().into(), iv.as_bytes().into())
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
         .map_err(|_| "aes decryption failed".to_owned())?;
-    String::from_utf8(plain.to_vec()).map_err(|_| "aes plaintext is not UTF-8".to_owned())
+    Ok(decode_text(plain))
 }
 
-fn extract_key(text: &str) -> Option<(&str, &str)> {
-    // $#key#$ciphertext  or  #$key$#ciphertext
-    for (open, close) in [("$#", "#$"), ("#$", "$#")] {
-        if let Some(rest) = text.strip_prefix(open)
-            && let Some(end) = rest.find(close)
-        {
-            return Some((&rest[..end], &rest[end + close.len()..]));
-        }
+fn pad_end(value: &str) -> String {
+    let mut out = value.to_owned();
+    while out.len() < 16 {
+        out.push('0');
     }
-    None
+    out.truncate(16);
+    out
 }
 
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {
@@ -163,23 +195,52 @@ mod tests {
         assert_eq!(unpack(&payload).unwrap(), CONFIG);
     }
 
-    #[test]
-    fn aes_embedded_key() {
+    /// Build a payload in the real `FongMi` format: hex of
+    /// `$#<key>#$` + hex ciphertext + hex of the 13-char IV tail.
+    fn fongmi_aes_payload() -> String {
         use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
-        let key = "0123456789abcdef";
+        let key = pad_end("mykey");
+        let iv_tail = "ivstring12345"; // 13 chars
+        let iv = pad_end(iv_tail);
         let mut buf = vec![0u8; CONFIG.len() + 16];
         buf[..CONFIG.len()].copy_from_slice(CONFIG.as_bytes());
         let cipher =
-            cbc::Encryptor::<aes::Aes128>::new(key.as_bytes().into(), key.as_bytes().into())
+            cbc::Encryptor::<aes::Aes128>::new(key.as_bytes().into(), iv.as_bytes().into())
                 .encrypt_padded_mut::<Pkcs7>(&mut buf, CONFIG.len())
                 .unwrap();
-        let inner = format!("$#{key}#${}", STANDARD.encode(cipher));
-        let hex: String = inner.bytes().fold(String::new(), |mut acc, b| {
-            use std::fmt::Write as _;
-            let _ = write!(acc, "{b:02x}");
-            acc
-        });
-        assert!(hex.starts_with("2423"));
-        assert_eq!(unpack(hex.as_bytes()).unwrap(), CONFIG);
+        let hex = |bytes: &[u8]| {
+            bytes.iter().fold(String::new(), |mut acc, b| {
+                use std::fmt::Write as _;
+                let _ = write!(acc, "{b:02x}");
+                acc
+            })
+        };
+        format!(
+            "{}{}{}",
+            hex(b"$#mykey#$"),
+            hex(cipher),
+            hex(iv_tail.as_bytes())
+        )
+    }
+
+    #[test]
+    fn aes_fongmi_format() {
+        let payload = fongmi_aes_payload();
+        assert!(payload.starts_with("2423"));
+        assert_eq!(unpack(payload.as_bytes()).unwrap(), CONFIG);
+    }
+
+    #[test]
+    fn base64_chains_into_aes() {
+        let payload = format!("**{}", STANDARD.encode(fongmi_aes_payload()));
+        assert_eq!(unpack(payload.as_bytes()).unwrap(), CONFIG);
+    }
+
+    #[test]
+    fn markdown_bold_is_not_unpacked() {
+        let text = "| 甲 | https://a.invalid/api | **bold**";
+        assert_eq!(unpack(text.as_bytes()).unwrap(), text);
+        let trailing = "name,https://a.invalid/api **";
+        assert_eq!(unpack(trailing.as_bytes()).unwrap(), trailing);
     }
 }

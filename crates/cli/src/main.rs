@@ -39,12 +39,15 @@ struct SeedConfig {
     subtract: Option<String>,
 }
 
-fn tier_of(name: Option<&str>) -> AdultStatus {
+fn tier_of(seed: &str, name: Option<&str>) -> Result<AdultStatus, String> {
     match name {
-        Some("non_adult") => AdultStatus::NonAdult,
-        Some("adult") => AdultStatus::AdultOnly,
-        Some("mixed") => AdultStatus::Mixed,
-        _ => AdultStatus::Unknown,
+        None | Some("unknown") => Ok(AdultStatus::Unknown),
+        Some("non_adult") => Ok(AdultStatus::NonAdult),
+        Some("adult") => Ok(AdultStatus::AdultOnly),
+        Some("mixed") => Ok(AdultStatus::Mixed),
+        Some(other) => Err(format!(
+            "seed {seed}: unknown tier {other:?} (non_adult|adult|mixed|unknown)"
+        )),
     }
 }
 
@@ -97,21 +100,42 @@ fn run_export(args: &[String]) -> Result<(), String> {
     // ring is the only TLS crypto provider; aws-lc must never enter the
     // tree. rustls deprecates ring for lacking post-quantum algorithms,
     // which this service does not need.
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "ring chosen deliberately; see above")]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    let names: std::collections::HashSet<&str> =
+        config.seeds.iter().map(|s| s.name.as_str()).collect();
     let mut inputs = Vec::new();
     for seed in &config.seeds {
         let format = Format::from_name(&seed.format)
             .ok_or_else(|| format!("seed {}: unknown format {}", seed.name, seed.format))?;
-        let payload = fetch(&seed.url).map_err(|e| format!("seed {}: {e}", seed.name))?;
+        if let Some(subtract) = &seed.subtract
+            && !names.contains(subtract.as_str())
+        {
+            return Err(format!(
+                "seed {}: subtract references unknown seed {subtract:?}",
+                seed.name
+            ));
+        }
+        // One seed failing must not abort the whole export.
+        let payload = match fetch(&seed.url) {
+            Ok(payload) => payload,
+            Err(e) => {
+                eprintln!("warning: seed {}: {e}", seed.name);
+                Vec::new()
+            }
+        };
         inputs.push(SeedInput {
             name: seed.name.clone(),
             format,
-            tier: tier_of(seed.tier.as_deref()),
+            tier: tier_of(&seed.name, seed.tier.as_deref())?,
             subtract: seed.subtract.clone(),
             payload,
+            base_url: Some(seed.url.clone()),
         });
+    }
+    if inputs.iter().all(|i| i.payload.is_empty()) {
+        return Err("every seed failed to fetch".to_owned());
     }
 
     let (groups, errors) = aggregate(&inputs);
@@ -130,6 +154,21 @@ fn run_export(args: &[String]) -> Result<(), String> {
     );
 
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    if !config.adult.enabled {
+        // Remove adult/all documents from a previous run so disabling
+        // the adult tier actually withdraws them.
+        for client in Client::ALL {
+            for scope in [Scope::Adult, Scope::All] {
+                let file = out_dir.join(format!(
+                    "{}-{}.{}",
+                    client.file_stem(),
+                    scope.file_stem(),
+                    client.extension()
+                ));
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
     for client in Client::ALL {
         for scope in Scope::ALL {
             if !config.adult.enabled && scope != Scope::Family {
@@ -159,17 +198,39 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return std::fs::read(url).map_err(|e| format!("read {url}: {e}"));
     }
-    check_url_host(url)?;
+    // NOTE: P2 converges seed fetching and probing onto one policy
+    // client (reqwest + resolver pinning); ureq is the P1 stopgap.
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(5)
+        .max_redirects(0)
+        .proxy(None)
         .build()
         .new_agent();
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", "tvs-mobile/0.1")
-        .call()
-        .map_err(|e| format!("fetch {url}: {e}"))?;
+    let mut current = url.to_owned();
+    let mut hops = 0;
+    let mut response = loop {
+        check_url_host(&current)?;
+        let response = agent
+            .get(&current)
+            .header("User-Agent", "tvs-mobile/0.1")
+            .call()
+            .map_err(|e| format!("fetch {current}: {e}"))?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| format!("fetch {current}: redirect without Location"))?
+                .to_owned();
+            hops += 1;
+            if hops > 5 {
+                return Err(format!("fetch {url}: too many redirects"));
+            }
+            current = resolve_redirect(&current, &location);
+            continue;
+        }
+        break response;
+    };
     let mut body = Vec::new();
     response
         .body_mut()
@@ -226,5 +287,42 @@ fn split_host_port(authority: &str, https: bool) -> (String, u16) {
             (host.to_owned(), port.parse().unwrap_or(default_port))
         }
         _ => (authority.to_owned(), default_port),
+    }
+}
+
+fn resolve_redirect(current: &str, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_owned();
+    }
+    let Some((scheme, rest)) = current.split_once("://") else {
+        return location.to_owned();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if let Some(path) = location.strip_prefix('/') {
+        return format!("{scheme}://{authority}/{path}");
+    }
+    let dir = rest.rsplit_once('/').map_or("", |(dir, _)| dir);
+    format!("{scheme}://{dir}/{location}")
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// Live-network smoke test: proves https seeds can verify roots.
+    /// Ignored by default; run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "live network"]
+    fn https_seed_fetch_smoke() {
+        #[expect(deprecated, reason = "ring chosen deliberately")]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        // Bypass check_url_host: sandboxed DNS may return fake IPs.
+        // This proves root verification (webpki-roots) works end to end.
+        let agent = ureq::Agent::config_builder().build().new_agent();
+        let mut response = agent
+            .get("https://example.com/")
+            .call()
+            .expect("https fetch works");
+        assert!(response.status().is_success());
+        assert_ne!(response.body_mut().read_to_vec().unwrap().len(), 0);
     }
 }
