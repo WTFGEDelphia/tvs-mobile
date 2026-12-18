@@ -49,6 +49,32 @@ code{background:#f2f2f2;padding:.1rem .3rem}
 </section>
 
 <section>
+  <h2>种子源列表</h2>
+  <p class="muted">config 种子改配置文件；管理面添加的（db）同名覆盖 config。添加/删除后点「立即刷新」生效。</p>
+  <table><thead><tr><th>名称</th><th>URL</th><th>格式</th><th>分档</th><th>subtract</th><th>来源</th><th></th></tr></thead>
+  <tbody id="seeds"></tbody></table>
+  <p>
+    <input id="seed-name" placeholder="名称" size="18">
+    <input id="seed-url" placeholder="https://…/sources.json" size="44">
+    <select id="seed-format">
+      <option value="lunatv">lunatv</option>
+      <option value="libretv">libretv</option>
+      <option value="tvbox">tvbox</option>
+      <option value="plain">plain</option>
+    </select>
+    <select id="seed-tier">
+      <option value="unknown">unknown</option>
+      <option value="non_adult">non_adult</option>
+      <option value="mixed">mixed</option>
+      <option value="adult">adult</option>
+    </select>
+    <select id="seed-subtract"><option value="">subtract: 无</option></select>
+    <button id="seed-add-btn">添加种子</button>
+    <span id="seed-msg" class="err"></span>
+  </p>
+</section>
+
+<section>
   <h2>源列表</h2>
   <table><thead><tr><th>名称</th><th>API</th><th>成人态</th><th>探活</th><th>override</th></tr></thead>
   <tbody id="sources"></tbody></table>
@@ -79,6 +105,7 @@ function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "-"; }
 
 async function loadAll() {
   const st = await api("/api/v1/status");
+  if (st.public_base_url) $("public-base").value = st.public_base_url;
   $("status").textContent =
     `组 ${st.groups}（family ${st.family} / adult ${st.adult} / mixed ${st.mixed} / unknown ${st.unknown}）` +
     `，快照 ${fmtTime(st.snapshot_at)}，观测点 ${st.vantage}` +
@@ -94,6 +121,21 @@ async function loadAll() {
     await api(`/api/v1/subscriptions/tokens/${btn.dataset.revoke}`, {method: "DELETE"});
     loadAll();
   });
+  const seedList = await api("/api/v1/seeds");
+  $("seeds").innerHTML = seedList.seeds.map(s =>
+    `<tr><td>${esc(s.name)}</td><td><code>${esc(s.url)}</code></td>` +
+    `<td>${esc(s.format)}</td><td>${esc(s.tier)}</td><td>${esc(s.subtract || "-")}</td>` +
+    `<td>${esc(s.source)}${s.enabled ? "" : "（停用）"}</td>` +
+    `<td>${s.source === "db" ? `<button data-seed-del="${esc(s.name)}">删除</button>` : ""}</td></tr>`).join("");
+  document.querySelectorAll("[data-seed-del]").forEach(btn => btn.onclick = async () => {
+    await api(`/api/v1/seeds/${encodeURIComponent(btn.dataset.seedDel)}`, {method: "DELETE"});
+    loadAll();
+  });
+  const subSel = $("seed-subtract");
+  const current = subSel.value;
+  subSel.innerHTML = `<option value="">subtract: 无</option>` + seedList.seeds.map(s =>
+    `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("");
+  subSel.value = current;
   const src = await api("/api/v1/sources");
   $("sources").innerHTML = src.sources.map(s => {
     const probe = s.probe ? (s.probe.ok ? `ok ${s.probe.latency_ms ?? "-"}ms ${esc(s.probe.tier)}` : `失败 ${esc(s.probe.liveness)}`) : "未测";
@@ -120,6 +162,17 @@ $("login-btn").onclick = async () => {
     $("app").hidden = false;
     loadAll();
   } catch (e) { $("login-err").textContent = e.message; }
+};
+
+$("seed-add-btn").onclick = async () => {
+  try {
+    await api("/api/v1/seeds", {method: "POST", body: JSON.stringify({
+      name: $("seed-name").value, url: $("seed-url").value,
+      format: $("seed-format").value, tier: $("seed-tier").value,
+      subtract: $("seed-subtract").value || null})});
+    $("seed-msg").textContent = "";
+    loadAll();
+  } catch (e) { $("seed-msg").textContent = e.message; }
 };
 
 $("refresh-btn").onclick = async () => {

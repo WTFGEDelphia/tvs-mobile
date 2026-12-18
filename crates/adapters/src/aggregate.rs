@@ -83,11 +83,10 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
             if seed.subtract.is_some() && !subtracted.contains(&key) {
                 status = AdultStatus::AdultOnly;
             }
-            if raw.explicit_adult && status == AdultStatus::NonAdult {
-                // An explicit mark inside a family-tier seed downgrades
-                // to Mixed: the seed is mostly clean, this entry is not.
-                status = AdultStatus::Mixed;
-            } else if raw.explicit_adult && status == AdultStatus::Unknown {
+            if raw.explicit_adult {
+                // A per-source explicit mark (`is_adult` / 🔞) is
+                // positive evidence about this entry and beats the
+                // seed-level tier, family seeds included.
                 status = AdultStatus::AdultOnly;
             }
             let entry = by_url.entry(key).or_insert_with(|| {
@@ -96,9 +95,13 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
                 source.set_site_type(raw.site_type);
                 (source, HashMap::new())
             });
-            // Same endpoint from several seeds: adult evidence wins, but
-            // Unknown is absence of evidence and must not override a
-            // confirmed NonAdult from a family-tier seed.
+            // Same endpoint from several seeds: positive evidence
+            // beats absence of evidence. AdultOnly (explicit mark or
+            // tier difference) wins over everything; a family-tier
+            // NonAdult confirmation wins over Mixed/Unknown, which
+            // only say "this seed mixes tiers / we do not know" —
+            // otherwise one mixed seed poisons every family source
+            // it also lists.
             let merged = merge_status(entry.0.effective_status(), status);
             let mut replaced = Source::new(
                 entry.0.name().to_owned(),
@@ -143,8 +146,8 @@ fn merge_status(a: AdultStatus, b: AdultStatus) -> AdultStatus {
     use AdultStatus::{AdultOnly, Mixed, NonAdult, Unknown};
     match (a, b) {
         (AdultOnly, _) | (_, AdultOnly) => AdultOnly,
-        (Mixed, _) | (_, Mixed) => Mixed,
         (NonAdult, _) | (_, NonAdult) => NonAdult,
+        (Mixed, _) | (_, Mixed) => Mixed,
         _ => Unknown,
     }
 }
@@ -238,6 +241,30 @@ mod tests {
         let adult_groups: Vec<_> = groups.iter().filter(|g| g.adult().is_some()).collect();
         assert_eq!(family_groups.len(), 1);
         assert_eq!(adult_groups.len(), 1);
+    }
+
+    #[test]
+    fn mixed_seed_does_not_poison_family_and_explicit_mark_wins() {
+        let family = seed(
+            "jin18",
+            AdultStatus::NonAdult,
+            None,
+            r#"{"sources":[{"name":"甲","api":"https://a.invalid/api"}]}"#,
+        );
+        let mixed = seed(
+            "full",
+            AdultStatus::Mixed,
+            None,
+            r#"{"sources":[
+                {"name":"甲","api":"https://a.invalid/api"},
+                {"name":"乙","api":"https://b.invalid/api","is_adult":true},
+                {"name":"丙","api":"https://c.invalid/api"}
+            ]}"#,
+        );
+        let (groups, _) = aggregate(&[family, mixed]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups.iter().filter(|g| g.family().is_some()).count(), 1);
+        assert_eq!(groups.iter().filter(|g| g.adult().is_some()).count(), 1);
     }
 
     #[test]

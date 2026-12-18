@@ -96,6 +96,66 @@ pub struct TokenInfo {
     pub revoked_at: Option<i64>,
 }
 
+/// One seed source list, from config file or the admin-managed
+/// `seeds` table. `format`/`tier` keep their config spellings
+/// (`libretv|lunatv|tvbox|plain`, `non_adult|adult|mixed|unknown`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedRecord {
+    /// Unique seed name (referenced by other seeds' `subtract`).
+    pub name: String,
+    /// Seed document URL.
+    pub url: String,
+    /// Payload format spelling.
+    pub format: String,
+    /// Tier spelling.
+    pub tier: String,
+    /// Name of the seed to diff against, when set.
+    pub subtract: Option<String>,
+    /// Disabled seeds are kept but not fetched.
+    pub enabled: bool,
+}
+
+/// Where a merged seed came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedSource {
+    /// Declared in the config file.
+    Config,
+    /// Managed through the admin API (stored in `SQLite`).
+    Db,
+}
+
+impl SeedSource {
+    /// API spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Db => "db",
+        }
+    }
+}
+
+/// Merge config seeds with DB seeds: a DB seed with the same name
+/// overrides the config one (so the admin UI can retarget a config
+/// seed without editing the file). Order: config order first
+/// (overridden in place), then DB-only seeds in DB order.
+#[must_use]
+pub fn merge_seeds(config: &[SeedRecord], db: &[SeedRecord]) -> Vec<(SeedRecord, SeedSource)> {
+    let mut out: Vec<(SeedRecord, SeedSource)> = Vec::new();
+    for seed in config {
+        match db.iter().find(|d| d.name == seed.name) {
+            Some(over) => out.push((over.clone(), SeedSource::Db)),
+            None => out.push((seed.clone(), SeedSource::Config)),
+        }
+    }
+    for seed in db {
+        if !config.iter().any(|c| c.name == seed.name) {
+            out.push((seed.clone(), SeedSource::Db));
+        }
+    }
+    out
+}
+
 /// One recorded background job outcome.
 #[derive(Debug, Clone)]
 pub struct JobInfo {
@@ -155,6 +215,15 @@ CREATE TABLE IF NOT EXISTS tokens (
     created_at INTEGER NOT NULL,
     last_used_at INTEGER,
     revoked_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS seeds (
+    name TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    format TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'unknown',
+    subtract TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS jobs (
     name TEXT PRIMARY KEY,
@@ -618,6 +687,72 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Admin-managed seeds, in creation order.
+    ///
+    /// # Errors
+    /// Returns a message on database failure.
+    pub fn list_seeds(&self) -> Result<Vec<SeedRecord>, String> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, url, format, tier, subtract, enabled
+                 FROM seeds ORDER BY created_at, name",
+            )
+            .map_err(|e| format!("seed query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(SeedRecord {
+                    name: row.get(0)?,
+                    url: row.get(1)?,
+                    format: row.get(2)?,
+                    tier: row.get(3)?,
+                    subtract: row.get(4)?,
+                    enabled: row.get::<_, i64>(5)? != 0,
+                })
+            })
+            .map_err(|e| format!("seed query: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("seed rows: {e}"))
+    }
+
+    /// Insert or replace an admin-managed seed by name.
+    ///
+    /// # Errors
+    /// Returns a message on database failure.
+    pub fn upsert_seed(&self, seed: &SeedRecord, now: i64) -> Result<(), String> {
+        self.lock()
+            .execute(
+                "INSERT INTO seeds (name, url, format, tier, subtract, enabled, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(name) DO UPDATE SET url = excluded.url,
+                     format = excluded.format, tier = excluded.tier,
+                     subtract = excluded.subtract, enabled = excluded.enabled",
+                params![
+                    seed.name,
+                    seed.url,
+                    seed.format,
+                    seed.tier,
+                    seed.subtract,
+                    i64::from(seed.enabled),
+                    now
+                ],
+            )
+            .map_err(|e| format!("seed save: {e}"))?;
+        Ok(())
+    }
+
+    /// Delete an admin-managed seed. Returns false when absent.
+    ///
+    /// # Errors
+    /// Returns a message on database failure.
+    pub fn delete_seed(&self, name: &str) -> Result<bool, String> {
+        let changed = self
+            .lock()
+            .execute("DELETE FROM seeds WHERE name = ?1", [name])
+            .map_err(|e| format!("seed delete: {e}"))?;
+        Ok(changed > 0)
+    }
+
     /// Record a job outcome.
     ///
     /// # Errors
@@ -723,6 +858,44 @@ mod tests {
         assert!(!store.verify_token(&token, "family", 13).unwrap());
         assert!(!store.revoke_token(id, 14).unwrap());
         assert!(store.issue_token("bogus", 15).is_err());
+    }
+
+    #[test]
+    fn seed_crud_and_merge_override() {
+        let store = Store::open_in_memory().unwrap();
+        let seed = |name: &str, url: &str| SeedRecord {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            format: "lunatv".to_owned(),
+            tier: "unknown".to_owned(),
+            subtract: None,
+            enabled: true,
+        };
+        store
+            .upsert_seed(&seed("a", "https://a.invalid/x"), 1)
+            .unwrap();
+        store
+            .upsert_seed(&seed("b", "https://b.invalid/x"), 2)
+            .unwrap();
+        store
+            .upsert_seed(&seed("a", "https://a2.invalid/x"), 3)
+            .unwrap();
+        let listed = store.list_seeds().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].url, "https://a2.invalid/x");
+        let config = vec![
+            seed("a", "https://config.invalid/x"),
+            seed("c", "https://c.invalid/x"),
+        ];
+        let merged = merge_seeds(&config, &listed);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].0.url, "https://a2.invalid/x");
+        assert_eq!(merged[0].1, SeedSource::Db);
+        assert_eq!(merged[1].1, SeedSource::Config);
+        assert_eq!(merged[2].0.name, "b");
+        assert!(store.delete_seed("a").unwrap());
+        assert!(!store.delete_seed("a").unwrap());
+        assert_eq!(store.list_seeds().unwrap().len(), 1);
     }
 
     #[test]

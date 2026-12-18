@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.2...v0.1.3) - 2026-12-18
+
+### Fixed
+
+- refresh log reports adult/mixed/unknown group counts
+
+## [0.1.2](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.1...v0.1.2) - 2026-12-18
+
+### Added
+
+- admin seed management (DB seeds merged with config)
+- server.public_base_url for subscription links on split domains
+
+### Fixed
+
+- doc markdown for public_base_url example
+
 ## [0.1.1](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.0...v0.1.1) - 2026-12-18
 
 ### Fixed

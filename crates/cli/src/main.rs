@@ -17,7 +17,7 @@ use tvs_mobile_adapters::{
 use tvs_mobile_core::{AdultStatus, SourceGroup};
 use tvs_mobile_probe::{Liveness, PolicyClient, ProbeResult, SpeedTier, Vantage};
 use tvs_mobile_server::{AppState, RuntimeData, ServerSettings, apply_overrides};
-use tvs_mobile_store::Store;
+use tvs_mobile_store::{SeedRecord, SeedSource, Store, merge_seeds};
 
 #[derive(Debug, Clone, Deserialize)]
 struct Config {
@@ -41,6 +41,11 @@ struct ServerConfig {
     data_dir: String,
     #[serde(default = "default_refresh_hours")]
     refresh_hours: f64,
+    /// Public base URL for subscription links in the admin page,
+    /// e.g. `https://tvs.example.com` when the public surface is on
+    /// a different domain than the admin page. Empty = admin origin.
+    #[serde(default)]
+    public_base_url: String,
 }
 
 impl Default for ServerConfig {
@@ -50,6 +55,7 @@ impl Default for ServerConfig {
             admin_addr: default_admin_addr(),
             data_dir: default_data_dir(),
             refresh_hours: default_refresh_hours(),
+            public_base_url: String::new(),
         }
     }
 }
@@ -120,6 +126,17 @@ struct SeedConfig {
     tier: Option<String>,
     #[serde(default)]
     subtract: Option<String>,
+}
+
+fn seed_record(seed: &SeedConfig) -> SeedRecord {
+    SeedRecord {
+        name: seed.name.clone(),
+        url: seed.url.clone(),
+        format: seed.format.clone(),
+        tier: seed.tier.clone().unwrap_or_else(|| "unknown".to_owned()),
+        subtract: seed.subtract.clone(),
+        enabled: true,
+    }
 }
 
 fn tier_of(seed: &str, name: Option<&str>) -> Result<AdultStatus, String> {
@@ -481,6 +498,12 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             probe_enabled: config.probe.enabled,
             probe_adult: config.probe.probe_adult,
             vantage: config.probe.vantage.clone(),
+            public_base_url: config
+                .server
+                .public_base_url
+                .trim_end_matches('/')
+                .to_owned(),
+            config_seeds: config.seeds.iter().map(seed_record).collect(),
         },
         admin_hash,
     );
@@ -602,13 +625,26 @@ async fn do_refresh(
     store: &Store,
     state: &AppState,
 ) -> Result<String, String> {
-    if config.seeds.is_empty() {
+    // Config seeds merged with admin-managed DB seeds; DB wins on
+    // name clash so the admin UI can retarget a config seed.
+    let config_seeds: Vec<SeedRecord> = config.seeds.iter().map(seed_record).collect();
+    let db_seeds = store.list_seeds()?;
+    for (seed, source) in merge_seeds(&config_seeds, &db_seeds) {
+        if source == SeedSource::Db && config_seeds.iter().any(|c| c.name == seed.name) {
+            eprintln!("seed {}: DB entry overrides config seed", seed.name);
+        }
+    }
+    let seeds: Vec<SeedRecord> = merge_seeds(&config_seeds, &db_seeds)
+        .into_iter()
+        .map(|(seed, _)| seed)
+        .filter(|seed| seed.enabled)
+        .collect();
+    if seeds.is_empty() {
         return Err("no seeds configured (the repository ships zero default seeds)".to_owned());
     }
-    let names: std::collections::HashSet<&str> =
-        config.seeds.iter().map(|s| s.name.as_str()).collect();
+    let names: std::collections::HashSet<&str> = seeds.iter().map(|s| s.name.as_str()).collect();
     let mut inputs = Vec::new();
-    for seed in &config.seeds {
+    for seed in &seeds {
         let format = Format::from_name(&seed.format)
             .ok_or_else(|| format!("seed {}: unknown format {}", seed.name, seed.format))?;
         if let Some(subtract) = &seed.subtract
@@ -629,7 +665,7 @@ async fn do_refresh(
         inputs.push(SeedInput {
             name: seed.name.clone(),
             format,
-            tier: tier_of(&seed.name, seed.tier.as_deref())?,
+            tier: tier_of(&seed.name, Some(seed.tier.as_str()))?,
             subtract: seed.subtract.clone(),
             payload,
             base_url: Some(seed.url.clone()),
@@ -669,7 +705,19 @@ async fn do_refresh(
     // ruling made while probing survives this refresh.
     let groups = state.commit_refresh(groups, scores, fast_urls, now)?;
     let family = groups.iter().filter(|g| g.family().is_some()).count();
-    let detail = format!("{} groups ({family} family){probe_detail}", groups.len());
+    let adult = groups.iter().filter(|g| g.adult().is_some()).count();
+    let mixed = groups
+        .iter()
+        .filter(|g| g.effective_status() == AdultStatus::Mixed)
+        .count();
+    let unknown = groups
+        .iter()
+        .filter(|g| g.effective_status() == AdultStatus::Unknown)
+        .count();
+    let detail = format!(
+        "{} groups ({family} family, {adult} adult, {mixed} mixed, {unknown} unknown){probe_detail}",
+        groups.len()
+    );
     println!("refresh: {detail}");
     Ok(detail)
 }
