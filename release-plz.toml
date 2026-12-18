@@ -1,0 +1,27 @@
+# release-plz: version/changelog PRs only. The GitHub Release itself is
+# created by dist on the v{{ version }} tag; nothing is published to
+# crates.io. Single-tag mode: only the cli package (tvs-mobile) tags.
+[workspace]
+git_release_enable = false
+publish = false
+git_tag_enable = false
+# Only tag when the release PR is merged, never on every dev push.
+# (Workspace-level field; release-plz rejects it under [[package]].)
+release_always = false
+# Binary-only package: no library API for cargo-semver-checks.
+semver_check = false
+# Release PRs target dev (implementation branch); main is docs/CI only.
+# (The workflow checks out dev; see .github/workflows/release-plz.yml.)
+
+[[package]]
+name = "tvs-mobile"
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = false
+publish = false
+# publish=false in Cargo.toml: without git_only release-plz skips
+# this package entirely (no release PR, no tag). git_only tracks
+# versions by git tags instead of crates.io. Paired with
+# workspace release_always=false so tagging waits for release-PR
+# merge instead of happening on every dev push.
+git_only = true

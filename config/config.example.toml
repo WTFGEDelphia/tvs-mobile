@@ -1,0 +1,44 @@
+# tvs-mobile example configuration.
+# Copy to config.toml and fill in your own seeds. The repository ships with
+# zero default seeds on purpose; never commit a real config.toml.
+
+[server]
+# Public subscription listener (behind your reverse proxy in Docker,
+# loopback when running the local binary).
+public_addr = "127.0.0.1:8911"
+# Admin listener. Keep on loopback; reach it through an SSH tunnel.
+admin_addr = "127.0.0.1:8912"
+# SQLite database directory (snapshot, probe results, tokens).
+data_dir = "./data"
+# Hours between scheduled refreshes.
+refresh_hours = 6.0
+
+[adult]
+# Adult tier is opt-in. When false, adult subscriptions and the review
+# queue are disabled entirely.
+enabled = false
+
+[probe]
+# Liveness/speed probing. probe_adult additionally requires
+# adult.enabled; keep it off unless you want this host fetching
+# adult playlists and segments.
+enabled = false
+vantage = "local"
+concurrency = 16
+probe_adult = false
+
+# Seeds are supplied by the deployer. Placeholder only:
+# [[seeds]]
+# name = "example-family"
+# url = "https://example.invalid/sources.json"
+# format = "libretv"   # libretv | lunatv | tvbox | plain
+# tier = "non_adult"   # non_adult | adult | mixed | unknown (default unknown)
+#
+# Tier-difference tagging: sources in this seed but not in the subtracted
+# seed are classified adult-only, computed fresh on every pull.
+# [[seeds]]
+# name = "example-plus"
+# url = "https://example.invalid/plus.txt"
+# format = "lunatv"
+# tier = "non_adult"
+# subtract = "example-family"

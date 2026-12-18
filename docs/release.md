@@ -1,0 +1,80 @@
+# 发布流程
+
+产物：dist 多平台二进制（linux musl x86_64/aarch64、windows x86_64、
+macOS aarch64/x86_64，附 shell/PowerShell 安装器与 SHA256 校验和、
+GitHub attestation）+ GHCR 多架构镜像
+`ghcr.io/wtfgedelphia/tvs-mobile:<version>`（distroless、非 root，
+附 SBOM 与 provenance attestation）。
+
+## 发版步骤
+
+1. 日常开发在 `dev`；`main` 只放 README/LICENSE/CI 配置，
+   workflow 文件先经 PR 合入 `main`，再 merge 回 `dev`
+   （tag 指向 dev 提交，workflow 必须存在于被打 tag 的提交里）。
+2. release-plz 在 dev push 后自动开/更新 release PR
+   （版本号 + CHANGELOG）。维护者审阅后合并该 PR；
+   不自动合并、不自动发版。
+3. 合并后 release-plz 给 cli 包打 `v{{ version }}` tag
+   （single-tag：只有 tvs-mobile 一个 tag，不发 crates.io，
+   不建 GitHub Release——Release 由 dist 建）。
+4. tag 触发 `release.yml`（dist 生成，勿手改；改配置改
+   `dist-workspace.toml` 后跑 `dist generate`，action SHA 在
+   `[dist.github-action-commits]` 里 pin，Renovate custom.regex
+   负责提示升级）和 `docker.yml`（buildx 多架构 build+push GHCR，
+   SBOM + attestation）。
+5. 发版后核对：GitHub Release 资产齐全（各平台包、安装器、
+   sha256.sum）、GHCR manifest 含 amd64/arm64、镜像可
+   `docker run` 起服务且 HEALTHCHECK 转 healthy。
+
+干跑（不发版）：`dist plan` 本地看产物清单；
+`docker.yml` 手动 dispatch 只 build 不 push；
+`release.yml` 的 PR 模式为 skip（main 无 Cargo.toml，
+PR plan 无意义），靠本地 `dist plan` + `dist generate --check` 验证。
+
+## 一次性配置：RELEASE_PLZ_TOKEN（必须）
+
+用默认 `GITHUB_TOKEN` 打的 tag 不会触发 `release.yml` /
+`docker.yml`（GitHub 防递归规则：`GITHUB_TOKEN` 引发的事件不创建
+新的 workflow run，仅 workflow_dispatch/repository_dispatch 例外）。
+所以 release-plz 必须用一个独立 token 打 tag：
+
+- 推荐 fine-grained PAT：仅限本仓库，权限 Contents: Read and
+  write + Pull requests: Read and write，设过期时间并记录轮换。
+  或 GitHub App（contents + pull-requests write）生成的
+  installation token。
+- 在仓库 Settings → Secrets and variables → Actions 里建
+  secret `RELEASE_PLZ_TOKEN`，值为上述 token。不要写进仓库文件。
+- 未配置时 workflow 回退 `GITHUB_TOKEN` 并在 run summary 里
+  警告：仓库未允许 Actions 创建 PR 时 release PR 开不出来；
+  即使开出来，合并后打的 tag 也不会触发下游发版。
+
+## 回滚
+
+- 二进制：GitHub Release 保留旧版本资产，下载旧版替换即可；
+  数据目录（SQLite）与配置格式向后兼容时无需迁移。
+- 镜像：部署 pin 版本 tag + digest，回滚即改回旧 digest 重启；
+  不要用 `latest` 部署。
+- 已发布的 tag/Release 不删除重打；有问题发新 patch 版本。
+
+## 注意
+
+- 公开仓 scheduled workflow（security.yml 周检）60 天无仓库活动
+  会被 GitHub 自动停用且不发通知，项目稳定后定期看 Actions 页
+  确认它还在跑（见 security.yml 注释）。
+- 仓库零默认种子：release 资产与镜像不含任何源清单/token，
+  配置与种子由部署者自备，真实 config.toml 永不入库。
+
+## 首次发布门控（2026-12-18 事故）
+
+`release_always = false` 单独不够。release-plz 的
+`should_release` 只检查 HEAD 是否关联到分支名以 `release-plz-`
+开头的 PR，不检查该 PR 是否已合并；而 action 默认在同一 job
+先跑 `release-pr`（新建/更新的 release PR 分支包含 HEAD）再跑
+`release`，于是 2026-12-18 开 PR #12 的同一次 run 直接打了
+`v0.1.0` tag 并触发 Release/Docker。处置：两条流水线已取消、
+tag 已删除、无 GitHub Release 产生，PR #12 保留待审。
+
+修复后 workflow 拆成两个 job：先跑 release，但仅当 HEAD 关联
+到**已合并**的 `release-plz-*` PR（base 为 dev）时才执行；
+再跑 release-pr 开/更新 PR。普通 dev push 只更新 release PR，
+绝不打 tag；只有合并 release PR 的那次 push 才打 tag 发版。

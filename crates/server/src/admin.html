@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tvs-mobile 管理</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:960px;padding:0 1rem;color:#222}
+table{border-collapse:collapse;width:100%;font-size:.9em}
+td,th{border:1px solid #ccc;padding:.35rem .5rem;text-align:left;word-break:break-all}
+button{cursor:pointer;padding:.4rem .9rem}
+input,select{padding:.4rem}
+section{margin:2rem 0}
+.muted{color:#666}.err{color:#b00}
+code{background:#f2f2f2;padding:.1rem .3rem}
+</style>
+</head>
+<body>
+<h1>tvs-mobile 管理</h1>
+
+<section id="login-box">
+  <h2>登录</h2>
+  <input id="admin-token" type="password" placeholder="管理员 token" size="48">
+  <button id="login-btn">登录</button>
+  <p class="err" id="login-err"></p>
+</section>
+
+<div id="app" hidden>
+<section>
+  <h2>状态</h2>
+  <p id="status" class="muted">加载中…</p>
+  <button id="refresh-btn">立即刷新</button>
+  <span id="refresh-msg" class="muted"></span>
+</section>
+
+<section>
+  <h2>订阅 token</h2>
+  <p class="muted">token 按 scope 分档，签发时完整订阅 URL 只显示一次，离开页面不可再见（库里只有哈希）。</p>
+  <label>公开面地址 <input id="public-base" size="36"></label>
+  <select id="token-scope">
+    <option value="family">family</option>
+    <option value="adult">adult</option>
+    <option value="all">all</option>
+  </select>
+  <button id="issue-btn">签发 token</button>
+  <div id="issued"></div>
+  <table><thead><tr><th>id</th><th>scope</th><th>掩码</th><th>创建</th><th>最近使用</th><th>状态</th><th></th></tr></thead>
+  <tbody id="tokens"></tbody></table>
+</section>
+
+<section>
+  <h2>源列表</h2>
+  <table><thead><tr><th>名称</th><th>API</th><th>成人态</th><th>探活</th><th>override</th></tr></thead>
+  <tbody id="sources"></tbody></table>
+</section>
+</div>
+
+<script>
+"use strict";
+let csrf = sessionStorage.getItem("tvs_csrf") || "";
+const $ = id => document.getElementById(id);
+$("public-base").value = location.origin;
+
+async function api(path, options = {}) {
+  const headers = Object.assign({"content-type": "application/json"}, options.headers || {});
+  if (options.method && options.method !== "GET") headers["x-csrf-token"] = csrf;
+  const res = await fetch(path, Object.assign({}, options, {headers}));
+  const text = await res.text();
+  let body = null;
+  try { body = JSON.parse(text); } catch (e) { /* plain text */ }
+  if (!res.ok) throw new Error((body && body.error) || text || res.status);
+  return body;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "-"; }
+
+async function loadAll() {
+  const st = await api("/api/v1/status");
+  $("status").textContent =
+    `组 ${st.groups}（family ${st.family} / adult ${st.adult} / mixed ${st.mixed} / unknown ${st.unknown}）` +
+    `，快照 ${fmtTime(st.snapshot_at)}，观测点 ${st.vantage}` +
+    (st.refreshing ? "，刷新中…" : "") +
+    (st.last_error ? `，最近错误：${st.last_error}` : "");
+  const tokens = await api("/api/v1/subscriptions/tokens");
+  $("tokens").innerHTML = tokens.tokens.map(t =>
+    `<tr><td>${t.id}</td><td>${esc(t.scope)}</td><td><code>${esc(t.masked)}</code></td>` +
+    `<td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.last_used_at)}</td>` +
+    `<td>${t.revoked_at ? "已吊销" : "有效"}</td>` +
+    `<td>${t.revoked_at ? "" : `<button data-revoke="${t.id}">吊销</button>`}</td></tr>`).join("");
+  document.querySelectorAll("[data-revoke]").forEach(btn => btn.onclick = async () => {
+    await api(`/api/v1/subscriptions/tokens/${btn.dataset.revoke}`, {method: "DELETE"});
+    loadAll();
+  });
+  const src = await api("/api/v1/sources");
+  $("sources").innerHTML = src.sources.map(s => {
+    const probe = s.probe ? (s.probe.ok ? `ok ${s.probe.latency_ms ?? "-"}ms ${esc(s.probe.tier)}` : `失败 ${esc(s.probe.liveness)}`) : "未测";
+    const opts = ["", "non_adult", "mixed", "adult", "unknown"].map(v =>
+      `<option value="${v}" ${v === (s.override || "") ? "selected" : ""}>${v || "（无）"}</option>`).join("");
+    return `<tr><td>${esc(s.name)}</td><td><code>${esc(s.api_url)}</code></td>` +
+      `<td>${esc(s.status)}</td><td>${probe}</td>` +
+      `<td><select data-override="${esc(s.api_url)}">${opts}</select></td></tr>`;
+  }).join("");
+  document.querySelectorAll("[data-override]").forEach(sel => sel.onchange = async () => {
+    await api("/api/v1/overrides", {method: "PUT",
+      body: JSON.stringify({api_url: sel.dataset.override, status: sel.value || null})});
+    loadAll();
+  });
+}
+
+$("login-btn").onclick = async () => {
+  try {
+    const res = await api("/api/v1/login", {method: "POST",
+      body: JSON.stringify({token: $("admin-token").value})});
+    csrf = res.csrf_token;
+    sessionStorage.setItem("tvs_csrf", csrf);
+    $("login-box").hidden = true;
+    $("app").hidden = false;
+    loadAll();
+  } catch (e) { $("login-err").textContent = e.message; }
+};
+
+$("refresh-btn").onclick = async () => {
+  try {
+    await api("/api/v1/refresh", {method: "POST", body: "{}"});
+    $("refresh-msg").textContent = "已触发，稍后刷新页面看结果";
+  } catch (e) { $("refresh-msg").textContent = e.message; }
+};
+
+$("issue-btn").onclick = async () => {
+  const scope = $("token-scope").value;
+  const res = await api("/api/v1/subscriptions/tokens", {method: "POST",
+    body: JSON.stringify({scope})});
+  const base = $("public-base").value.replace(/\/$/, "");
+  const rows = Object.entries(res.urls).map(([client, path]) => {
+    const url = base + path;
+    const yingxia = client === "tvbox"
+      ? ` <a href="yingxia://import?url=${encodeURIComponent(url)}&name=${encodeURIComponent("tvs-mobile-" + scope)}">映匣导入</a>`
+      : "";
+    return `<tr><td>${esc(client)}</td><td><code>${esc(url)}</code>${yingxia}</td></tr>`;
+  }).join("");
+  $("issued").innerHTML =
+    `<p>新 token（${esc(scope)}，只显示这一次）：<code>${esc(res.token)}</code></p>` +
+    `<table>${rows}</table>`;
+  loadAll();
+};
+
+if (csrf) {
+  api("/api/v1/status").then(() => {
+    $("login-box").hidden = true;
+    $("app").hidden = false;
+    loadAll();
+  }).catch(() => { csrf = ""; sessionStorage.removeItem("tvs_csrf"); });
+}
+</script>
+</body>
+</html>

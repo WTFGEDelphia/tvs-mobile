@@ -1,0 +1,32 @@
+[package]
+name = "tvs-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+description = "tvs-mobile (tv-mobile-source): source aggregation service for TVBox/LibreTV/LunaTV clients"
+
+[[bin]]
+name = "tvs-mobile"
+path = "src/main.rs"
+
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "time", "net", "signal"] }
+toml = "1.2.3"
+tvs-mobile-adapters = { version = "0.1.0", path = "../adapters" }
+tvs-mobile-core = { version = "0.1.0", path = "../core" }
+tvs-mobile-probe = { version = "0.1.0", path = "../probe" }
+tvs-mobile-server = { version = "0.1.0", path = "../server" }
+tvs-mobile-store = { version = "0.1.0", path = "../store" }
+url = "2.5.9"
+
+[package.metadata.dist]
+dist = true
