@@ -13,31 +13,39 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# main carries docs/license/CI only; the Rust workspace lives on dev.
+# Build steps are gated on the branch, not on hashFiles, so a deleted
+# Cargo.toml on dev fails loudly instead of passing as docs-only.
 jobs:
-  rust:
-    name: Rust (${{ matrix.toolchain }})
+  pinned:
+    name: Rust (pinned toolchain)
     runs-on: ubuntu-latest
-    env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
-    strategy:
-      fail-fast: false
-      matrix:
-        toolchain: [stable, "1.90.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install toolchain
-        run: |
-          rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component rustfmt,clippy
-          rustup default ${{ matrix.toolchain }}
+      - name: Docs-only branch
+        if: github.ref_name == 'main' || github.base_ref == 'main'
+        run: echo "main carries docs/license/CI only; nothing to build."
       - name: Format check
-        if: hashFiles('Cargo.toml') != ''
+        if: github.ref_name != 'main' && github.base_ref != 'main'
         run: cargo fmt --all -- --check
       - name: Clippy
-        if: hashFiles('Cargo.toml') != ''
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        if: github.ref_name != 'main' && github.base_ref != 'main'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        if: hashFiles('Cargo.toml') != ''
-        run: cargo test --workspace
-      - name: Docs-only branch
-        if: hashFiles('Cargo.toml') == ''
-        run: echo "No Cargo workspace on this branch yet; nothing to build."
+        if: github.ref_name != 'main' && github.base_ref != 'main'
+        run: cargo test --workspace --locked
+
+  msrv:
+    name: Rust (MSRV 1.90)
+    runs-on: ubuntu-latest
+    if: github.ref_name != 'main' && github.base_ref != 'main'
+    env:
+      RUSTUP_TOOLCHAIN: "1.90.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install MSRV toolchain
+        run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Check
+        run: cargo check --workspace --all-targets --locked
+      - name: Test
+        run: cargo test --workspace --locked

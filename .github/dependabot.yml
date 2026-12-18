@@ -1,12 +1,22 @@
 version: 2
 updates:
+  # The Cargo workspace lives on dev, so cargo updates target dev.
   - package-ecosystem: cargo
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      cargo-dependencies:
+        patterns: ["*"]
+  # CI configuration lives on main; main is merged back into dev.
   - package-ecosystem: github-actions
     directory: /
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
