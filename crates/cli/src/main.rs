@@ -209,7 +209,8 @@ fn stale_documents(config: &Config) -> Vec<String> {
                     scope.file_stem(),
                     client.extension()
                 ));
-            } else if !config.probe.enabled {
+            } else if !config.probe.enabled || (scope != Scope::Family && !config.probe.probe_adult)
+            {
                 names.push(format!(
                     "{}-{}-fast.{}",
                     client.file_stem(),
@@ -400,6 +401,11 @@ mod tests {
         assert!(!stale.iter().any(|n| n == "tvbox-family.json"));
         config.adult.enabled = true;
         config.probe.enabled = true;
+        // probe_adult off: adult -fast documents are stale.
+        let stale = super::stale_documents(&config);
+        assert!(stale.iter().any(|n| n == "tvbox-adult-fast.json"));
+        assert!(!stale.iter().any(|n| n == "tvbox-family-fast.json"));
+        config.probe.probe_adult = true;
         assert_eq!(super::stale_documents(&config).len(), 0);
     }
 

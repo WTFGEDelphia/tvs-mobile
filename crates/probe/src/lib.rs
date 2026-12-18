@@ -259,7 +259,7 @@ impl PolicyClient {
         &self,
         raw_url: &str,
         max_bytes: usize,
-    ) -> Result<(Vec<u8>, Duration), String> {
+    ) -> Result<(Vec<u8>, Duration, Option<u64>), String> {
         let mut current = Self::check_url(raw_url)?;
         for _ in 0..=5 {
             let started = Instant::now();
@@ -286,6 +286,7 @@ impl PolicyClient {
             if !response.status().is_success() {
                 return Err(format!("fetch {current}: HTTP {}", response.status()));
             }
+            let content_length = response.content_length();
             let mut body = Vec::new();
             while body.len() < max_bytes {
                 match response.chunk().await {
@@ -297,7 +298,7 @@ impl PolicyClient {
                     Err(e) => return Err(format!("fetch {current}: {e}")),
                 }
             }
-            return Ok((body, ttfb));
+            return Ok((body, ttfb, content_length));
         }
         Err(format!("fetch {raw_url}: too many redirects"))
     }
@@ -373,15 +374,21 @@ impl PolicyClient {
                 let mut estimated_bps: Option<u64> = None;
                 for (segment, duration) in &segments {
                     match self.get_bytes_capped(segment, 4 * 1024 * 1024).await {
-                        Ok((bytes, first)) => {
+                        Ok((bytes, first, content_length)) => {
                             ttfb.get_or_insert(first);
                             total += bytes.len();
                             // Estimate bitrate from a fully-read segment
                             // and its EXTINF duration when the playlist
                             // carries no BANDWIDTH (the common CMS case).
+                            // Full segment size from Content-Length when
+                            // present (a 10s 1080p segment exceeds the
+                            // read cap), else the fully-read body.
+                            let full_len = content_length
+                                .map(|len| usize::try_from(len).unwrap_or(usize::MAX))
+                                .or_else(|| (bytes.len() < 4 * 1024 * 1024).then_some(bytes.len()));
                             if result.bandwidth_bps.is_none()
                                 && estimated_bps.is_none()
-                                && bytes.len() < 4 * 1024 * 1024
+                                && let Some(full_len) = full_len
                                 && let Some(duration) = duration
                                 && *duration > 0.0
                             {
@@ -392,8 +399,7 @@ impl PolicyClient {
                                     reason = "bitrate estimate from segment size"
                                 )]
                                 {
-                                    estimated_bps =
-                                        Some((bytes.len() as f64 * 8.0 / duration) as u64);
+                                    estimated_bps = Some((full_len as f64 * 8.0 / duration) as u64);
                                 }
                             }
                         }
