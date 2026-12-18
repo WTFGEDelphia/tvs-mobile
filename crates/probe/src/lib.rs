@@ -434,13 +434,13 @@ fn best_variant(playlist: &str, playlist_url: &str) -> Option<(u64, String)> {
                 .nth(1)
                 .and_then(|v| v.split([',', ' ']).next())
                 .and_then(|v| v.parse().ok());
-        } else if !line.is_empty() && !line.starts_with('#') {
-            if let Some(bandwidth) = pending.take()
-                && best.as_ref().is_none_or(|(b, _)| bandwidth > *b)
-                && let Ok(joined) = url::Url::parse(playlist_url).and_then(|base| base.join(line))
-            {
-                best = Some((bandwidth, joined.to_string()));
-            }
+        } else if !line.is_empty()
+            && !line.starts_with('#')
+            && let Some(bandwidth) = pending.take()
+            && best.as_ref().is_none_or(|(b, _)| bandwidth > *b)
+            && let Ok(joined) = url::Url::parse(playlist_url).and_then(|base| base.join(line))
+        {
+            best = Some((bandwidth, joined.to_string()));
         }
     }
     best
