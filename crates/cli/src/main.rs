@@ -249,44 +249,41 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 /// remaining TOCTOU window arrives with the probe engine in P2; seed
 /// URLs are deployer-configured, not attacker-controlled.
 fn check_url_host(url: &str) -> Result<(), String> {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split('/').next().unwrap_or(rest);
-    if authority.contains('@') {
+    // Parse with the same URL parser the HTTP stack uses, so host/port
+    // extraction cannot disagree with the actual request target.
+    let parsed = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(format!("{url}: userinfo not allowed"));
     }
-    let (host, port) = split_host_port(authority, url.starts_with("https://"));
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if !is_globally_routable(ip) {
-            return Err(format!("{url}: non-global IP literal"));
+    let host = parsed
+        .host()
+        .ok_or_else(|| format!("{url}: missing host"))?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| format!("{url}: missing port"))?;
+    match host {
+        url::Host::Ipv4(ip) => {
+            if !is_globally_routable(ip.into()) {
+                return Err(format!("{url}: non-global IP literal"));
+            }
+            Ok(())
         }
-        return Ok(());
-    }
-    let addrs: Vec<_> = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}: {e}"))?
-        .collect();
-    if addrs.is_empty() || addrs.iter().any(|a| !is_globally_routable(a.ip())) {
-        return Err(format!("{url}: resolves to a non-global address"));
-    }
-    Ok(())
-}
-
-fn split_host_port(authority: &str, https: bool) -> (String, u16) {
-    let default_port = if https { 443 } else { 80 };
-    if let Some(rest) = authority.strip_prefix('[')
-        && let Some((host, tail)) = rest.split_once(']')
-    {
-        let port = tail
-            .strip_prefix(':')
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(default_port);
-        return (host.to_owned(), port);
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') => {
-            (host.to_owned(), port.parse().unwrap_or(default_port))
+        url::Host::Ipv6(ip) => {
+            if !is_globally_routable(ip.into()) {
+                return Err(format!("{url}: non-global IP literal"));
+            }
+            Ok(())
         }
-        _ => (authority.to_owned(), default_port),
+        url::Host::Domain(domain) => {
+            let addrs: Vec<_> = (domain, port)
+                .to_socket_addrs()
+                .map_err(|e| format!("resolve {domain}: {e}"))?
+                .collect();
+            if addrs.is_empty() || addrs.iter().any(|a| !is_globally_routable(a.ip())) {
+                return Err(format!("{url}: resolves to a non-global address"));
+            }
+            Ok(())
+        }
     }
 }
 

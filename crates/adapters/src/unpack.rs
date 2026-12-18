@@ -116,6 +116,9 @@ fn aes_unpack(hex: &str) -> Result<String, String> {
     use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 
     let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
+    if !hex.is_ascii() {
+        return Err("aes payload is not ascii hex".to_owned());
+    }
     // Byte-wise (latin-1 style): malformed payloads must error, not
     // panic on a char boundary.
     let mut decoded = hex_decode(&hex).ok_or("aes payload is not hex")?;
@@ -156,13 +159,23 @@ fn pad_end(value: &[u8]) -> [u8; 16] {
 }
 
 fn hex_decode(hex: &str) -> Option<Vec<u8>> {
-    let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-    if !hex.len().is_multiple_of(2) {
+    // Byte-wise: slicing a &str at byte offsets panics inside multibyte
+    // chars, and from_str_radix would accept "+f" as hex.
+    let digits: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !digits.len().is_multiple_of(2) {
         return None;
     }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+    let value = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    digits
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| Some(value(pair[0])? * 16 + value(pair[1])?))
         .collect()
 }
 
@@ -246,6 +259,11 @@ mod tests {
 
         #[test]
         fn aes_shaped_garbage_never_panics(tail in "[0-9a-f]{0,200}") {
+            let _ = unpack(format!("2423{tail}").as_bytes());
+        }
+
+        #[test]
+        fn aes_prefix_arbitrary_text_never_panics(tail in ".*") {
             let _ = unpack(format!("2423{tail}").as_bytes());
         }
     }

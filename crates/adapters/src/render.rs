@@ -126,7 +126,7 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                     }
                 }
                 AdultStatus::Mixed => {
-                    if let Some(source) = group.members().first() {
+                    if let Some(source) = group.members().iter().find(|s| eligible(s)) {
                         out.push(Entry {
                             source,
                             adult: true,
