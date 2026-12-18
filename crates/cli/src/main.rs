@@ -188,7 +188,16 @@ fn run_export(args: &[String]) -> Result<(), String> {
 
     let (scores, fast_urls) = probe_scores(&config, &client, &runtime, &groups);
 
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    write_documents(&config, &out_dir, &groups, &scores, &fast_urls)
+}
+fn write_documents(
+    config: &Config,
+    out_dir: &std::path::Path,
+    groups: &[tvs_mobile_core::SourceGroup],
+    scores: &HashMap<String, i64>,
+    fast_urls: &std::collections::HashSet<String>,
+) -> Result<(), String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     if !config.adult.enabled {
         // Remove adult/all documents from a previous run so disabling
         // the adult tier actually withdraws them.
@@ -209,7 +218,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
             if !config.adult.enabled && scope != Scope::Family {
                 continue;
             }
-            let doc = render_scored(&groups, client, scope, &scores);
+            let doc = render_scored(groups, client, scope, scores);
             let file = out_dir.join(format!(
                 "{}-{}.{}",
                 client.file_stem(),
@@ -222,17 +231,27 @@ fn run_export(args: &[String]) -> Result<(), String> {
     }
     if config.probe.enabled {
         // -fast subset: only sources whose headroom tier is Fast.
+        // Non-fast sources get the unreachable floor so render drops
+        // them from the -fast subset instead of treating them unscored.
         let fast_scores: HashMap<String, i64> = scores
             .iter()
-            .filter(|(url, _)| fast_urls.contains(*url))
-            .map(|(url, score)| (url.clone(), *score))
+            .map(|(url, score)| {
+                (
+                    url.clone(),
+                    if fast_urls.contains(url) {
+                        *score
+                    } else {
+                        -1_000_000
+                    },
+                )
+            })
             .collect();
         for client in Client::ALL {
             for scope in Scope::ALL {
                 if !config.adult.enabled && scope != Scope::Family {
                     continue;
                 }
-                let doc = render_scored(&groups, client, scope, &fast_scores);
+                let doc = render_scored(groups, client, scope, &fast_scores);
                 let file = out_dir.join(format!(
                     "{}-{}-fast.{}",
                     client.file_stem(),
