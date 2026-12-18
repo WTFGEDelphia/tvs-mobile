@@ -42,7 +42,7 @@ struct ServerConfig {
     #[serde(default = "default_refresh_hours")]
     refresh_hours: f64,
     /// Public base URL for subscription links in the admin page,
-    /// e.g. "https://tvs.example.com" when the public surface is on
+    /// e.g. `https://tvs.example.com` when the public surface is on
     /// a different domain than the admin page. Empty = admin origin.
     #[serde(default)]
     public_base_url: String,
