@@ -1,22 +1,24 @@
 //! tvs-mobile command line entry point.
 //!
-//! `once` / `export` fetch the configured seeds, aggregate them and write
-//! static subscription documents. `serve` lands in P3; probing in P2.
+//! `once` / `export` fetch the configured seeds, aggregate them,
+//! optionally probe liveness/speed, and write static subscription
+//! documents ranked by probe score. `serve` lands in P3.
 
-use std::io::Read as _;
-use std::net::ToSocketAddrs as _;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use serde::Deserialize;
-use tvs_mobile_adapters::{Client, Format, Scope, SeedInput, aggregate, render};
-use tvs_mobile_core::{AdultStatus, net::is_globally_routable};
+use tvs_mobile_adapters::{Client, Format, Scope, SeedInput, aggregate, render_scored};
+use tvs_mobile_core::AdultStatus;
+use tvs_mobile_probe::{PolicyClient, Vantage};
 
 #[derive(Debug, Deserialize)]
 struct Config {
     #[serde(default)]
     adult: AdultConfig,
+    #[serde(default)]
+    probe: ProbeConfig,
     #[serde(default)]
     seeds: Vec<SeedConfig>,
 }
@@ -25,6 +27,34 @@ struct Config {
 struct AdultConfig {
     #[serde(default)]
     enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeConfig {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "default_vantage")]
+    vantage: String,
+    #[serde(default = "default_concurrency")]
+    concurrency: usize,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            vantage: default_vantage(),
+            concurrency: default_concurrency(),
+        }
+    }
+}
+
+fn default_vantage() -> String {
+    "local".to_owned()
+}
+
+fn default_concurrency() -> usize {
+    16
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,11 +127,8 @@ fn run_export(args: &[String]) -> Result<(), String> {
         return Err("no seeds configured (the repository ships zero default seeds)".to_owned());
     }
 
-    // ring is the only TLS crypto provider; aws-lc must never enter the
-    // tree. rustls deprecates ring for lacking post-quantum algorithms,
-    // which this service does not need.
-    #[expect(deprecated, reason = "ring chosen deliberately; see above")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = PolicyClient::new()?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| format!("runtime: {e}"))?;
 
     let names: std::collections::HashSet<&str> =
         config.seeds.iter().map(|s| s.name.as_str()).collect();
@@ -118,7 +145,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
             ));
         }
         // One seed failing must not abort the whole export.
-        let payload = match fetch(&seed.url) {
+        let payload = match runtime.block_on(fetch(&client, &seed.url)) {
             Ok(payload) => payload,
             Err(e) => {
                 eprintln!("warning: seed {}: {e}", seed.name);
@@ -153,6 +180,37 @@ fn run_export(args: &[String]) -> Result<(), String> {
         groups.len()
     );
 
+    let mut scores: HashMap<String, i64> = HashMap::new();
+    if config.probe.enabled {
+        let vantage = Vantage(config.probe.vantage.clone());
+        let urls: Vec<String> = groups
+            .iter()
+            .filter(|g| g.effective_status() != AdultStatus::Unknown)
+            .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        println!("probing {} sources from vantage {}", urls.len(), vantage.0);
+        let results = runtime.block_on(probe_all(
+            &client,
+            urls,
+            &vantage,
+            config.probe.concurrency.max(1),
+        ));
+        let ok = results.iter().filter(|r| r.ok).count();
+        println!("probe: {ok}/{} reachable", results.len());
+        for result in results {
+            if !result.ok {
+                eprintln!(
+                    "warning: probe {}: {}",
+                    result.api_url,
+                    result.error.as_deref().unwrap_or("unreachable")
+                );
+            }
+            scores.insert(result.api_url.clone(), result.score());
+        }
+    }
+
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     if !config.adult.enabled {
         // Remove adult/all documents from a previous run so disabling
@@ -174,7 +232,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
             if !config.adult.enabled && scope != Scope::Family {
                 continue;
             }
-            let doc = render(&groups, client, scope);
+            let doc = render_scored(&groups, client, scope, &scores);
             let file = out_dir.join(format!(
                 "{}-{}.{}",
                 client.file_stem(),
@@ -188,128 +246,60 @@ fn run_export(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Fetch a seed payload. `http(s)://` URLs go through the SSRF address
-/// check; anything else is treated as a local file path (useful for
-/// tests and hand-maintained lists).
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+/// Fetch a seed payload. `http(s)://` URLs go through the policy
+/// client (SSRF layers included); anything else is a local file path.
+async fn fetch(client: &PolicyClient, url: &str) -> Result<Vec<u8>, String> {
     if let Some(path) = url.strip_prefix("file://") {
         return std::fs::read(path).map_err(|e| format!("read {path}: {e}"));
     }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return std::fs::read(url).map_err(|e| format!("read {url}: {e}"));
     }
-    // NOTE: P2 converges seed fetching and probing onto one policy
-    // client (reqwest + resolver pinning); ureq is the P1 stopgap.
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .max_redirects(0)
-        .proxy(None)
-        .build()
-        .new_agent();
-    let mut current = url.to_owned();
-    let mut hops = 0;
-    let mut response = loop {
-        check_url_host(&current)?;
-        let response = agent
-            .get(&current)
-            .header("User-Agent", "tvs-mobile/0.1")
-            .call()
-            .map_err(|e| format!("fetch {current}: {e}"))?;
-        if response.status().is_redirection() {
-            let location = response
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| format!("fetch {current}: redirect without Location"))?
-                .to_owned();
-            hops += 1;
-            if hops > 5 {
-                return Err(format!("fetch {url}: too many redirects"));
-            }
-            current = resolve_redirect(&current, &location);
-            continue;
-        }
-        break response;
-    };
-    let mut body = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(tvs_mobile_adapters::unpack::MAX_PAYLOAD as u64 + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| format!("read {url}: {e}"))?;
-    if body.len() > tvs_mobile_adapters::unpack::MAX_PAYLOAD {
-        return Err(format!("{url}: payload too large"));
-    }
-    Ok(body)
+    client.get_bytes(url, 8 * 1024 * 1024).await
 }
 
-/// URL-layer SSRF check: IP literals and every resolved address must be
-/// globally routable. The resolver-layer pinning that closes the
-/// remaining TOCTOU window arrives with the probe engine in P2; seed
-/// URLs are deployer-configured, not attacker-controlled.
-fn check_url_host(url: &str) -> Result<(), String> {
-    // Parse with the same URL parser the HTTP stack uses, so host/port
-    // extraction cannot disagree with the actual request target.
-    let parsed = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(format!("{url}: userinfo not allowed"));
+async fn probe_all(
+    client: &PolicyClient,
+    urls: Vec<String>,
+    vantage: &Vantage,
+    concurrency: usize,
+) -> Vec<tvs_mobile_probe::ProbeResult> {
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
+    let mut handles = Vec::new();
+    for url in urls {
+        let client = client.clone();
+        let vantage = vantage.clone();
+        let semaphore = semaphore.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = semaphore.acquire().await.expect("semaphore open");
+            client.probe_source(&url, &vantage).await
+        }));
     }
-    let host = parsed
-        .host()
-        .ok_or_else(|| format!("{url}: missing host"))?;
-    let port = parsed
-        .port_or_known_default()
-        .ok_or_else(|| format!("{url}: missing port"))?;
-    match host {
-        url::Host::Ipv4(ip) => {
-            if !is_globally_routable(ip.into()) {
-                return Err(format!("{url}: non-global IP literal"));
-            }
-            Ok(())
-        }
-        url::Host::Ipv6(ip) => {
-            if !is_globally_routable(ip.into()) {
-                return Err(format!("{url}: non-global IP literal"));
-            }
-            Ok(())
-        }
-        url::Host::Domain(domain) => {
-            let addrs: Vec<_> = (domain, port)
-                .to_socket_addrs()
-                .map_err(|e| format!("resolve {domain}: {e}"))?
-                .collect();
-            if addrs.is_empty() || addrs.iter().any(|a| !is_globally_routable(a.ip())) {
-                return Err(format!("{url}: resolves to a non-global address"));
-            }
-            Ok(())
+    let mut results = Vec::new();
+    for handle in handles {
+        if let Ok(result) = handle.await {
+            results.push(result);
         }
     }
-}
-
-fn resolve_redirect(current: &str, location: &str) -> String {
-    url::Url::parse(current)
-        .and_then(|base| base.join(location))
-        .map_or_else(|_| location.to_owned(), |u| u.to_string())
+    results
 }
 
 #[cfg(test)]
 mod tests {
-
-    /// Live-network smoke test: proves https seeds can verify roots.
+    /// Live-network smoke test through the full policy client.
     /// Ignored by default; run with `cargo test -- --ignored`.
+    /// Sandboxed DNS may return fake IPs and fail the resolver policy;
+    /// run on a normal network or point TVS_SMOKE_URL at a real seed.
     #[test]
     #[ignore = "live network"]
     fn https_seed_fetch_smoke() {
-        #[expect(deprecated, reason = "ring chosen deliberately")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        // Full fetch() path: SSRF check, proxy off, redirect loop, root
-        // verification. Sandboxed DNS may return fake IPs and fail the
-        // SSRF check; run on a normal network, or point TVS_SMOKE_URL at
-        // a reachable https seed.
+        let client = super::PolicyClient::new().expect("client");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
         let url =
             std::env::var("TVS_SMOKE_URL").unwrap_or_else(|_| "https://example.com/".to_owned());
-        let body = super::fetch(&url).expect("https fetch works");
+        let body = runtime
+            .block_on(super::fetch(&client, &url))
+            .expect("https fetch works");
         assert_ne!(body.len(), 0);
     }
 }

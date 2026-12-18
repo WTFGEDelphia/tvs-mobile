@@ -76,7 +76,13 @@ struct Entry<'a> {
     adult: bool,
 }
 
-fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_>> {
+fn entries<'a, S: std::hash::BuildHasher>(
+    groups: &'a [SourceGroup],
+    scope: Scope,
+    client: Client,
+    scores: &std::collections::HashMap<String, i64, S>,
+) -> Vec<Entry<'a>> {
+    let rank = |source: &Source| scores.get(source.api_url()).copied().unwrap_or(0);
     // LibreTV/LunaTV speak JSON CMS only: type absent or 1. TVBox takes
     // every CMS type. Filter members before picking, so a group whose
     // best variant is XML still serves its JSON variant elsewhere.
@@ -86,10 +92,7 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
     for group in groups {
         match scope {
             Scope::Family => {
-                if let Some(pick) = group
-                    .family()
-                    .and_then(|g| g.best_by_where(eligible, |_| 0))
-                {
+                if let Some(pick) = group.family().and_then(|g| g.best_by_where(eligible, rank)) {
                     out.push(Entry {
                         source: pick.source(),
                         adult: false,
@@ -97,7 +100,7 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                 }
             }
             Scope::Adult => {
-                if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, |_| 0)) {
+                if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, rank)) {
                     out.push(Entry {
                         source: pick.source(),
                         adult: true,
@@ -106,9 +109,7 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
             }
             Scope::All => match group.effective_status() {
                 AdultStatus::NonAdult => {
-                    if let Some(pick) = group
-                        .family()
-                        .and_then(|g| g.best_by_where(eligible, |_| 0))
+                    if let Some(pick) = group.family().and_then(|g| g.best_by_where(eligible, rank))
                     {
                         out.push(Entry {
                             source: pick.source(),
@@ -117,7 +118,7 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                     }
                 }
                 AdultStatus::AdultOnly => {
-                    if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, |_| 0))
+                    if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, rank))
                     {
                         out.push(Entry {
                             source: pick.source(),
@@ -126,7 +127,13 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                     }
                 }
                 AdultStatus::Mixed => {
-                    if let Some(source) = group.members().iter().find(|s| eligible(s)) {
+                    if let Some(source) = group
+                        .members()
+                        .iter()
+                        .filter(|s| eligible(s))
+                        .rev()
+                        .max_by_key(|s| rank(s))
+                    {
                         out.push(Entry {
                             source,
                             adult: true,
@@ -137,6 +144,9 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
             },
         }
     }
+    // Rank by probe score when available; stable sort keeps the
+    // original order among unscored/equal entries.
+    out.sort_by_key(|e| std::cmp::Reverse(rank(e.source)));
     out
 }
 
@@ -154,7 +164,19 @@ fn stable_key(api_url: &str) -> String {
 /// Render one subscription document.
 #[must_use]
 pub fn render(groups: &[SourceGroup], client: Client, scope: Scope) -> String {
-    let entries = entries(groups, scope, client);
+    render_scored(groups, client, scope, &std::collections::HashMap::new())
+}
+
+/// Render with probe scores (`api_url` -> score) ranking groups and
+/// picking each group's best variant.
+#[must_use]
+pub fn render_scored<S: std::hash::BuildHasher>(
+    groups: &[SourceGroup],
+    client: Client,
+    scope: Scope,
+    scores: &std::collections::HashMap<String, i64, S>,
+) -> String {
+    let entries = entries(groups, scope, client, scores);
     match client {
         Client::LibreTv => {
             // LibreTV truncates beyond 100 sources; cap explicitly.
