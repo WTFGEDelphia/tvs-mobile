@@ -705,7 +705,19 @@ async fn do_refresh(
     // ruling made while probing survives this refresh.
     let groups = state.commit_refresh(groups, scores, fast_urls, now)?;
     let family = groups.iter().filter(|g| g.family().is_some()).count();
-    let detail = format!("{} groups ({family} family){probe_detail}", groups.len());
+    let adult = groups.iter().filter(|g| g.adult().is_some()).count();
+    let mixed = groups
+        .iter()
+        .filter(|g| g.effective_status() == AdultStatus::Mixed)
+        .count();
+    let unknown = groups
+        .iter()
+        .filter(|g| g.effective_status() == AdultStatus::Unknown)
+        .count();
+    let detail = format!(
+        "{} groups ({family} family, {adult} adult, {mixed} mixed, {unknown} unknown){probe_detail}",
+        groups.len()
+    );
     println!("refresh: {detail}");
     Ok(detail)
 }
