@@ -72,7 +72,8 @@ impl ProbeResult {
             (Some(t), Some(b)) if b > 0 => {
                 i64::try_from((t.saturating_mul(1_000) / b).min(4_000)).unwrap_or(4_000)
             }
-            (Some(t), _) => i64::try_from((t / 5_000).min(4_000)).unwrap_or(4_000),
+            // No bandwidth (measured or estimated): same neutral
+            // headroom the tier classification assumes (Slow).
             _ => 500,
         };
         let latency_penalty =
@@ -334,16 +335,32 @@ impl PolicyClient {
             return result;
         };
         result.ok = true;
-        if let Ok(playlist) = self.get_bytes(&play_url, 1024 * 1024).await {
+        self.measure_speed(&play_url, &mut result).await;
+        result
+    }
+
+    async fn measure_speed(&self, play_url: &str, result: &mut ProbeResult) {
+        if let Ok(playlist) = self.get_bytes(play_url, 1024 * 1024).await {
             let mut playlist = String::from_utf8_lossy(&playlist).into_owned();
-            let mut playlist_url = play_url.clone();
-            // Master playlist: follow the highest-BANDWIDTH variant so
-            // the measured segments match the recorded bandwidth.
-            if let Some((bandwidth, variant)) = best_variant(&playlist, &playlist_url) {
+            let mut playlist_url = play_url.to_owned();
+            if playlist.contains("#EXT-X-STREAM-INF") {
+                // Master playlist: follow the highest-BANDWIDTH variant
+                // so measured segments match the recorded bandwidth.
+                // If the media playlist cannot be fetched, abandon the
+                // speed measurement instead of timing sub-playlists.
+                let Some((bandwidth, variant)) = best_variant(&playlist, &playlist_url) else {
+                    return;
+                };
                 result.bandwidth_bps = Some(bandwidth);
-                if let Ok(media) = self.get_bytes(&variant, 1024 * 1024).await {
-                    playlist = String::from_utf8_lossy(&media).into_owned();
-                    playlist_url = variant;
+                match self.get_bytes(&variant, 1024 * 1024).await {
+                    Ok(media) => {
+                        playlist = String::from_utf8_lossy(&media).into_owned();
+                        playlist_url = variant;
+                    }
+                    Err(_) => return,
+                }
+                if playlist.contains("#EXT-X-STREAM-INF") {
+                    return;
                 }
             } else {
                 result.bandwidth_bps = parse_bandwidth(&playlist);
@@ -353,14 +370,38 @@ impl PolicyClient {
                 let started = Instant::now();
                 let mut total = 0usize;
                 let mut ttfb = None;
-                for segment in &segments {
+                let mut estimated_bps: Option<u64> = None;
+                for (segment, duration) in &segments {
                     match self.get_bytes_capped(segment, 4 * 1024 * 1024).await {
                         Ok((bytes, first)) => {
                             ttfb.get_or_insert(first);
                             total += bytes.len();
+                            // Estimate bitrate from a fully-read segment
+                            // and its EXTINF duration when the playlist
+                            // carries no BANDWIDTH (the common CMS case).
+                            if result.bandwidth_bps.is_none()
+                                && estimated_bps.is_none()
+                                && bytes.len() < 4 * 1024 * 1024
+                                && let Some(duration) = duration
+                                && *duration > 0.0
+                            {
+                                #[expect(
+                                    clippy::cast_possible_truncation,
+                                    clippy::cast_precision_loss,
+                                    clippy::cast_sign_loss,
+                                    reason = "bitrate estimate from segment size"
+                                )]
+                                {
+                                    estimated_bps =
+                                        Some((bytes.len() as f64 * 8.0 / duration) as u64);
+                                }
+                            }
                         }
                         Err(_) => break,
                     }
+                }
+                if result.bandwidth_bps.is_none() {
+                    result.bandwidth_bps = estimated_bps;
                 }
                 if total > 0 {
                     let secs = started.elapsed().as_secs_f64().max(0.001);
@@ -377,7 +418,6 @@ impl PolicyClient {
                 }
             }
         }
-        result
     }
 }
 
@@ -446,20 +486,24 @@ fn best_variant(playlist: &str, playlist_url: &str) -> Option<(u64, String)> {
     best
 }
 
-/// First `limit` media segment URLs of a media playlist, resolved.
-fn segments(playlist: &str, playlist_url: &str, limit: usize) -> Vec<String> {
-    playlist
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|line| {
-            url::Url::parse(playlist_url)
-                .and_then(|base| base.join(line))
-                .ok()
-                .map(|u| u.to_string())
-        })
-        .take(limit)
-        .collect()
+/// First `limit` media segments with their EXTINF durations, resolved.
+fn segments(playlist: &str, playlist_url: &str, limit: usize) -> Vec<(String, Option<f64>)> {
+    let mut out = Vec::new();
+    let mut duration: Option<f64> = None;
+    for line in playlist.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            duration = rest.split(',').next().and_then(|v| v.parse().ok());
+        } else if !line.is_empty()
+            && !line.starts_with('#')
+            && let Ok(joined) = url::Url::parse(playlist_url).and_then(|base| base.join(line))
+        {
+            out.push((joined.to_string(), duration.take()));
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -520,8 +564,8 @@ mod tests {
         assert_eq!(
             segments(media, "https://cdn.invalid/v/hi.m3u8", 3),
             vec![
-                "https://cdn.invalid/v/seg1.ts".to_owned(),
-                "https://cdn.invalid/v/seg2.ts".to_owned()
+                ("https://cdn.invalid/v/seg1.ts".to_owned(), Some(6.0)),
+                ("https://cdn.invalid/v/seg2.ts".to_owned(), Some(6.0))
             ]
         );
     }

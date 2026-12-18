@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Deserialize;
-use tvs_mobile_adapters::{Client, Format, Scope, SeedInput, aggregate, render_scored};
+use tvs_mobile_adapters::{
+    Client, Format, Scope, SeedInput, aggregate, render_filtered, render_scored,
+};
 use tvs_mobile_core::AdultStatus;
 use tvs_mobile_probe::{PolicyClient, Vantage};
 
@@ -190,6 +192,36 @@ fn run_export(args: &[String]) -> Result<(), String> {
 
     write_documents(&config, &out_dir, &groups, &scores, &fast_urls)
 }
+fn stale_documents(config: &Config) -> Vec<String> {
+    let mut names = Vec::new();
+    for client in Client::ALL {
+        for scope in Scope::ALL {
+            if !config.adult.enabled && scope != Scope::Family {
+                names.push(format!(
+                    "{}-{}.{}",
+                    client.file_stem(),
+                    scope.file_stem(),
+                    client.extension()
+                ));
+                names.push(format!(
+                    "{}-{}-fast.{}",
+                    client.file_stem(),
+                    scope.file_stem(),
+                    client.extension()
+                ));
+            } else if !config.probe.enabled {
+                names.push(format!(
+                    "{}-{}-fast.{}",
+                    client.file_stem(),
+                    scope.file_stem(),
+                    client.extension()
+                ));
+            }
+        }
+    }
+    names
+}
+
 fn write_documents(
     config: &Config,
     out_dir: &std::path::Path,
@@ -198,20 +230,11 @@ fn write_documents(
     fast_urls: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
-    if !config.adult.enabled {
-        // Remove adult/all documents from a previous run so disabling
-        // the adult tier actually withdraws them.
-        for client in Client::ALL {
-            for scope in [Scope::Adult, Scope::All] {
-                let file = out_dir.join(format!(
-                    "{}-{}.{}",
-                    client.file_stem(),
-                    scope.file_stem(),
-                    client.extension()
-                ));
-                let _ = std::fs::remove_file(file);
-            }
-        }
+    // Withdraw documents a previous run may have left behind:
+    // adult/all (incl. -fast) when the adult tier is off, and every
+    // -fast document when probing is off.
+    for name in stale_documents(config) {
+        let _ = std::fs::remove_file(out_dir.join(name));
     }
     for client in Client::ALL {
         for scope in Scope::ALL {
@@ -231,27 +254,17 @@ fn write_documents(
     }
     if config.probe.enabled {
         // -fast subset: only sources whose headroom tier is Fast.
-        // Non-fast sources get the unreachable floor so render drops
-        // them from the -fast subset instead of treating them unscored.
-        let fast_scores: HashMap<String, i64> = scores
-            .iter()
-            .map(|(url, score)| {
-                (
-                    url.clone(),
-                    if fast_urls.contains(url) {
-                        *score
-                    } else {
-                        -1_000_000
-                    },
-                )
-            })
-            .collect();
         for client in Client::ALL {
             for scope in Scope::ALL {
                 if !config.adult.enabled && scope != Scope::Family {
                     continue;
                 }
-                let doc = render_scored(groups, client, scope, &fast_scores);
+                // Adult -fast documents only exist when adult sources
+                // were actually probed.
+                if scope != Scope::Family && !config.probe.probe_adult {
+                    continue;
+                }
+                let doc = render_filtered(groups, client, scope, scores, Some(fast_urls));
                 let file = out_dir.join(format!(
                     "{}-{}-fast.{}",
                     client.file_stem(),
@@ -355,8 +368,10 @@ async fn probe_all(
             .or_insert_with(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
             .clone();
         handles.push(tokio::spawn(async move {
-            let _permit = semaphore.acquire().await.expect("semaphore open");
+            // Host permit first: queued hot-host tasks must not hold
+            // global slots while waiting.
             let _host_permit = host_semaphore.acquire().await.expect("semaphore open");
+            let _permit = semaphore.acquire().await.expect("semaphore open");
             client.probe_source(&url, &vantage).await
         }));
     }
@@ -371,6 +386,23 @@ async fn probe_all(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disabling_adult_and_probe_withdraws_fast_documents() {
+        let mut config = super::Config {
+            adult: super::AdultConfig { enabled: false },
+            probe: super::ProbeConfig::default(),
+            seeds: Vec::new(),
+        };
+        let stale = super::stale_documents(&config);
+        assert!(stale.iter().any(|n| n == "tvbox-adult-fast.json"));
+        assert!(stale.iter().any(|n| n == "libretv-all-fast.json"));
+        assert!(stale.iter().any(|n| n == "tvbox-family-fast.json"));
+        assert!(!stale.iter().any(|n| n == "tvbox-family.json"));
+        config.adult.enabled = true;
+        config.probe.enabled = true;
+        assert_eq!(super::stale_documents(&config).len(), 0);
+    }
+
     /// Live-network smoke test through the full policy client.
     /// Ignored by default; run with `cargo test -- --ignored`.
     /// Sandboxed DNS may return fake IPs and fail the resolver policy;

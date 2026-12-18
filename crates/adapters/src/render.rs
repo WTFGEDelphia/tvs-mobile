@@ -81,6 +81,7 @@ fn entries<'a, S: std::hash::BuildHasher>(
     scope: Scope,
     client: Client,
     scores: &std::collections::HashMap<String, i64, S>,
+    only_urls: Option<&std::collections::HashSet<String, S>>,
 ) -> Vec<Entry<'a>> {
     let rank = |source: &Source| scores.get(source.api_url()).copied().unwrap_or(0);
     // LibreTV/LunaTV speak JSON CMS only: type absent or 1. TVBox takes
@@ -147,6 +148,9 @@ fn entries<'a, S: std::hash::BuildHasher>(
     // Probed-dead sources (score at the unreachable floor) are dropped
     // rather than occupying subscription slots; unscored sources stay.
     out.retain(|e| rank(e.source) > -500_000);
+    if let Some(only) = only_urls {
+        out.retain(|e| only.contains(e.source.api_url()));
+    }
     // Rank by probe score when available; stable sort keeps the
     // original order among unscored/equal entries.
     out.sort_by_key(|e| std::cmp::Reverse(rank(e.source)));
@@ -179,7 +183,20 @@ pub fn render_scored<S: std::hash::BuildHasher>(
     scope: Scope,
     scores: &std::collections::HashMap<String, i64, S>,
 ) -> String {
-    let entries = entries(groups, scope, client, scores);
+    render_filtered(groups, client, scope, scores, None)
+}
+
+/// Render restricted to an explicit membership set (the `-fast`
+/// subset): sources outside `only_urls` never appear, probed or not.
+#[must_use]
+pub fn render_filtered<S: std::hash::BuildHasher>(
+    groups: &[SourceGroup],
+    client: Client,
+    scope: Scope,
+    scores: &std::collections::HashMap<String, i64, S>,
+    only_urls: Option<&std::collections::HashSet<String, S>>,
+) -> String {
+    let entries = entries(groups, scope, client, scores, only_urls);
     match client {
         Client::LibreTv => {
             // LibreTV truncates beyond 100 sources; cap explicitly.

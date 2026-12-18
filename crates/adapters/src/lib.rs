@@ -9,4 +9,4 @@ pub mod unpack;
 
 pub use aggregate::{SeedInput, aggregate};
 pub use parse::{Format, RawSource, parse};
-pub use render::{Client, Scope, render, render_scored};
+pub use render::{Client, Scope, render, render_filtered, render_scored};
