@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0](https://github.com/WTFGEDelphia/tvs-mobile/releases/tag/v0.1.0) - 2026-12-18
+
+### Added
+
+- *(p4)* dist config, release-plz single-tag, Dockerfile
+- *(p3)* store, server and cli serve
+- *(p2)* probe crate, policy client, scored ranking
+- *(p1)* format adapters, adult tagging, once/export static subscriptions
+- workspace skeleton with core model and SSRF address policy
+
+### Fixed
+
+- *(p3)* override-safe refresh landing, panic guard, SIGTERM, auth ordering
+- *(p2)* withdraw adult fast docs when probe_adult off, content-length bitrate
+- *(p2)* fast subset membership, stale withdrawal, bandwidth estimate
+- *(p2)* probe_adult gate, real throughput, dead exclusion, fast subset
+- *(p1)* byte-wise hex_decode, mixed client filter, Url::parse host check
+- *(p1)* byte-wise AES, client-filtered picks, url join, proptest
+- *(p1)* webpki roots, real FongMi AES, detail passthrough, review round
+- *(core)* group-level adult isolation, private Source fields, IANA table gaps
+
+### Other
+
+- workspace crates are not published to crates.io
+- *(cli)* extract write_documents, fix fast subset filtering
+- *(cli)* extract probe_scores
+- *(core)* decouple isolation from variant ranking, review fixes
