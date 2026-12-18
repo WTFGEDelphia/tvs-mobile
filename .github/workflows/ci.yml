@@ -43,10 +43,11 @@ jobs:
       - name: aws-lc must not enter the tree
         if: hashFiles('Cargo.toml') != ''
         run: |
-          if cargo tree --locked -i aws-lc-rs 2>/dev/null; then
-            echo "aws-lc-rs found in dependency tree" && exit 1
-          fi
-          echo "aws-lc-rs absent"
+          out=$(cargo tree --locked -i aws-lc-rs 2>&1) && { echo "aws-lc-rs found"; echo "$out"; exit 1; }
+          case "$out" in
+            *"did not match any packages"*) echo "aws-lc-rs absent" ;;
+            *) echo "cargo tree failed unexpectedly:"; echo "$out"; exit 1 ;;
+          esac
       - name: cargo-deny
         if: hashFiles('Cargo.toml') != ''
         uses: EmbarkStudios/cargo-deny-action@2739ab21c6af9681b483ae4fe5f3d56604407b2b # v2
