@@ -118,8 +118,8 @@ fn run_export(args: &[String]) -> Result<(), String> {
     for error in &errors {
         eprintln!("warning: {error}");
     }
-    let family = groups.iter().filter(|g| g.family_pick().is_some()).count();
-    let adult = groups.iter().filter(|g| g.adult_pick().is_some()).count();
+    let family = groups.iter().filter(|g| g.family().is_some()).count();
+    let adult = groups.iter().filter(|g| g.adult().is_some()).count();
     let unknown = groups
         .iter()
         .filter(|g| g.effective_status() == AdultStatus::Unknown)

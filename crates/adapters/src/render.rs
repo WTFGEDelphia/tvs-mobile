@@ -81,7 +81,7 @@ fn entries(groups: &[SourceGroup], scope: Scope) -> Vec<Entry<'_>> {
     for group in groups {
         match scope {
             Scope::Family => {
-                if let Some(pick) = group.family_pick() {
+                if let Some(pick) = group.family().map(|g| g.best_by(|_| 0)) {
                     out.push(Entry {
                         source: pick.source(),
                         adult: false,
@@ -89,7 +89,7 @@ fn entries(groups: &[SourceGroup], scope: Scope) -> Vec<Entry<'_>> {
                 }
             }
             Scope::Adult => {
-                if let Some(pick) = group.adult_pick() {
+                if let Some(pick) = group.adult().map(|g| g.best_by(|_| 0)) {
                     out.push(Entry {
                         source: pick.source(),
                         adult: true,
@@ -98,7 +98,7 @@ fn entries(groups: &[SourceGroup], scope: Scope) -> Vec<Entry<'_>> {
             }
             Scope::All => match group.effective_status() {
                 AdultStatus::NonAdult => {
-                    if let Some(pick) = group.family_pick() {
+                    if let Some(pick) = group.family().map(|g| g.best_by(|_| 0)) {
                         out.push(Entry {
                             source: pick.source(),
                             adult: false,
@@ -106,7 +106,7 @@ fn entries(groups: &[SourceGroup], scope: Scope) -> Vec<Entry<'_>> {
                     }
                 }
                 AdultStatus::AdultOnly => {
-                    if let Some(pick) = group.adult_pick() {
+                    if let Some(pick) = group.adult().map(|g| g.best_by(|_| 0)) {
                         out.push(Entry {
                             source: pick.source(),
                             adult: true,

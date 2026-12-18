@@ -189,11 +189,8 @@ mod tests {
         let (groups, errors) = aggregate(&[family, mixed_seed]);
         assert_eq!(errors, [] as [std::string::String; 0]);
         assert_eq!(groups.len(), 2);
-        let family_groups: Vec<_> = groups
-            .iter()
-            .filter(|g| g.family_pick().is_some())
-            .collect();
-        let adult_groups: Vec<_> = groups.iter().filter(|g| g.adult_pick().is_some()).collect();
+        let family_groups: Vec<_> = groups.iter().filter(|g| g.family().is_some()).collect();
+        let adult_groups: Vec<_> = groups.iter().filter(|g| g.adult().is_some()).collect();
         assert_eq!(family_groups.len(), 1);
         assert_eq!(adult_groups.len(), 1);
     }
@@ -216,7 +213,7 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].members().len(), 1);
         // Unknown is absence of evidence: family-tier confirmation stands.
-        assert!(groups[0].family_pick().is_some());
+        assert!(groups[0].family().is_some());
     }
 
     #[test]

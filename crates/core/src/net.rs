@@ -61,15 +61,16 @@ fn v6_is_global(addr: Ipv6Addr) -> bool {
         let v4 = Ipv4Addr::new(a, b, c, d);
         return v4_is_global(v4);
     }
+    // Note: 2001::/23 is denied as a whole on purpose, even though some
+    // sub-ranges (AMT, AS112, ORCHIDv2) are globally reachable — no CMS
+    // source lives there, conservative is fine.
     !matches!(
         seg,
         [0, 0, 0, 0, 0, 0, _, _]                 // ::/96 IPv4-compatible (incl. ::, ::1)
         | [0x0064, 0xff9b, 0x0001, _, _, _, _, _] // 64:ff9b:1::/48 local-use NAT64
         | [0x0100, 0, 0, 0, _, _, _, _]           // 100::/64 discard-only
         | [0x0100, 0, 0, 0x0001, _, _, _, _]      // 100:0:0:1::/64 dummy prefix (RFC 9780)
-        | [0x2001, 0x0000..=0x01ff, _, _, _, _, _, _] // 2001::/23 IETF special; whole block denied on purpose even though
-        // some sub-ranges (AMT, AS112, ORCHIDv2) are globally reachable —
-        // no CMS source lives there, conservative is fine
+        | [0x2001, 0x0000..=0x01ff, _, _, _, _, _, _] // 2001::/23 IETF special
         | [0x2001, 0x0db8, _, _, _, _, _, _]      // 2001:db8::/32 documentation
         | [0x3fff, 0x0000..=0x0fff, _, _, _, _, _, _] // 3fff::/20 documentation (RFC 9637)
         | [0x5f00, _, _, _, _, _, _, _]           // 5f00::/16 SRv6 SIDs

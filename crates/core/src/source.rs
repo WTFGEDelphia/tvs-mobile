@@ -60,10 +60,14 @@ pub struct Source {
 impl Source {
     /// Create a source with its classified adult status.
     #[must_use]
-    pub fn new(name: String, api_url: String, adult_status: AdultStatus) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        api_url: impl Into<String>,
+        adult_status: AdultStatus,
+    ) -> Self {
         Self {
-            name,
-            api_url,
+            name: name.into(),
+            api_url: api_url.into(),
             adult_status,
             manual_override: None,
         }
@@ -81,7 +85,10 @@ impl Source {
         &self.api_url
     }
 
-    /// Set or clear the operator's manual override.
+    /// Set or clear the operator's manual override. Once a source is in
+    /// a group there is no override entry point by design: the store
+    /// layer persists overrides and rebuilds groups from the database,
+    /// so a group in memory is always a consistent snapshot.
     pub fn set_manual_override(&mut self, status: Option<AdultStatus>) {
         self.manual_override = status;
     }
@@ -133,30 +140,90 @@ impl SourceGroup {
             .fold(AdultStatus::NonAdult, AdultStatus::strictest)
     }
 
-    /// Pick the family-tier representative: the first member, but only
-    /// when the whole group is confirmed non-adult. Variant ranking by
-    /// probe score happens before grouping; isolation is decided here.
+    /// The group as family-safe, iff the whole group is confirmed
+    /// non-adult. Isolation is decided here; which variant to serve is
+    /// chosen afterwards per vantage point via [`FamilyGroup::best_by`].
     #[must_use]
-    pub fn family_pick(&self) -> Option<FamilySource<'_>> {
+    pub fn family(&self) -> Option<FamilyGroup<'_>> {
         match self.effective_status() {
-            AdultStatus::NonAdult => self.members.first().map(|source| FamilySource { source }),
+            AdultStatus::NonAdult if !self.members.is_empty() => Some(FamilyGroup { group: self }),
             _ => None,
         }
     }
 
-    /// Pick the adult-tier representative: only for confirmed adult-only
-    /// groups. Mixed and unknown groups enter neither tier.
+    /// The group as adult-only. Mixed and unknown groups enter neither
+    /// tier.
     #[must_use]
-    pub fn adult_pick(&self) -> Option<AdultSource<'_>> {
+    pub fn adult(&self) -> Option<AdultGroup<'_>> {
         match self.effective_status() {
-            AdultStatus::AdultOnly => self.members.first().map(|source| AdultSource { source }),
+            AdultStatus::AdultOnly if !self.members.is_empty() => Some(AdultGroup { group: self }),
             _ => None,
         }
     }
 }
 
+/// A group proven family-safe. Variant selection is decoupled from the
+/// isolation decision so each vantage point (oci/home) can rank the same
+/// group by its own probe scores without rebuilding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FamilyGroup<'a> {
+    group: &'a SourceGroup,
+}
+
+impl<'a> FamilyGroup<'a> {
+    /// Members of the group.
+    #[must_use]
+    pub fn members(&self) -> &'a [Source] {
+        self.group.members()
+    }
+
+    /// Best variant by score (higher wins; ties keep the first member).
+    ///
+    /// # Panics
+    /// Never in practice: construction guarantees a non-empty group.
+    #[must_use]
+    pub fn best_by(&self, score: impl Fn(&Source) -> i64) -> FamilySource<'a> {
+        let source = self
+            .group
+            .members
+            .iter()
+            .max_by_key(|source| score(source))
+            .expect("family group is non-empty by construction");
+        FamilySource { source }
+    }
+}
+
+/// A group proven adult-only; see [`FamilyGroup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdultGroup<'a> {
+    group: &'a SourceGroup,
+}
+
+impl<'a> AdultGroup<'a> {
+    /// Members of the group.
+    #[must_use]
+    pub fn members(&self) -> &'a [Source] {
+        self.group.members()
+    }
+
+    /// Best variant by score (higher wins; ties keep the first member).
+    ///
+    /// # Panics
+    /// Never in practice: construction guarantees a non-empty group.
+    #[must_use]
+    pub fn best_by(&self, score: impl Fn(&Source) -> i64) -> AdultSource<'a> {
+        let source = self
+            .group
+            .members
+            .iter()
+            .max_by_key(|source| score(source))
+            .expect("adult group is non-empty by construction");
+        AdultSource { source }
+    }
+}
+
 /// A source proven family-safe at group level. Private field; the only
-/// construction path is [`SourceGroup::family_pick`].
+/// construction path is [`FamilyGroup::best_by`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FamilySource<'a> {
     source: &'a Source,
@@ -171,7 +238,7 @@ impl<'a> FamilySource<'a> {
 }
 
 /// A source proven adult-only at group level. Private field; the only
-/// construction path is [`SourceGroup::adult_pick`].
+/// construction path is [`AdultGroup::best_by`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdultSource<'a> {
     source: &'a Source,
@@ -201,7 +268,7 @@ mod tests {
     fn only_non_adult_group_enters_family() {
         assert!(
             SourceGroup::single(source(AdultStatus::NonAdult))
-                .family_pick()
+                .family()
                 .is_some()
         );
         for status in [
@@ -209,7 +276,7 @@ mod tests {
             AdultStatus::Mixed,
             AdultStatus::Unknown,
         ] {
-            assert!(SourceGroup::single(source(status)).family_pick().is_none());
+            assert!(SourceGroup::single(source(status)).family().is_none());
         }
     }
 
@@ -222,19 +289,19 @@ mod tests {
             source(AdultStatus::Mixed),
         ]);
         assert_eq!(group.effective_status(), AdultStatus::Mixed);
-        assert!(group.family_pick().is_none());
-        assert!(group.adult_pick().is_none());
+        assert!(group.family().is_none());
+        assert!(group.adult().is_none());
     }
 
     #[test]
     fn manual_override_wins_both_ways() {
         let mut cleared = source(AdultStatus::Unknown);
         cleared.set_manual_override(Some(AdultStatus::NonAdult));
-        assert!(SourceGroup::single(cleared).family_pick().is_some());
+        assert!(SourceGroup::single(cleared).family().is_some());
 
         let mut flagged = source(AdultStatus::NonAdult);
         flagged.set_manual_override(Some(AdultStatus::Mixed));
-        assert!(SourceGroup::single(flagged).family_pick().is_none());
+        assert!(SourceGroup::single(flagged).family().is_none());
     }
 
     #[test]
@@ -244,19 +311,41 @@ mod tests {
         overridden.set_manual_override(Some(AdultStatus::Mixed));
         let group = SourceGroup::new(vec![source(AdultStatus::NonAdult), overridden]);
         assert_eq!(group.effective_status(), AdultStatus::Mixed);
-        assert!(group.family_pick().is_none());
+        assert!(group.family().is_none());
     }
 
     #[test]
-    fn adult_pick_only_for_adult_only_group() {
+    fn empty_group_is_unknown_and_enters_no_tier() {
+        let group = SourceGroup::new(vec![]);
+        assert_eq!(group.effective_status(), AdultStatus::Unknown);
+        assert!(group.family().is_none());
+        assert!(group.adult().is_none());
+    }
+
+    #[test]
+    fn best_by_ranks_variants_per_vantage() {
+        let group = SourceGroup::new(vec![
+            Source::new("slow", "https://a.invalid/1", AdultStatus::NonAdult),
+            Source::new("fast", "https://a.invalid/2", AdultStatus::NonAdult),
+        ]);
+        let family = group.family().unwrap();
+        let pick = family.best_by(|s| if s.name() == "fast" { 10 } else { 1 });
+        assert_eq!(pick.source().name(), "fast");
+        // A different vantage may rank the same group the other way.
+        let pick = family.best_by(|s| if s.name() == "slow" { 10 } else { 1 });
+        assert_eq!(pick.source().name(), "slow");
+    }
+
+    #[test]
+    fn adult_only_for_adult_only_group() {
         assert!(
             SourceGroup::single(source(AdultStatus::AdultOnly))
-                .adult_pick()
+                .adult()
                 .is_some()
         );
         assert!(
             SourceGroup::single(source(AdultStatus::Mixed))
-                .adult_pick()
+                .adult()
                 .is_none()
         );
     }
