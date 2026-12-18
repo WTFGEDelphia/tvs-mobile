@@ -38,15 +38,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
+      pull-requests: read
     env:
       HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
     outputs:
       is_release_merge: ${{ steps.gate.outputs.is_release_merge }}
     steps:
+      # Check out the triggering commit, not dev's tip: if another
+      # push queued behind the release-PR merge, dev may already have
+      # moved past the release commit, and release-plz judging the
+      # newer HEAD would silently skip tagging.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: dev
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Gate on merged release PR
