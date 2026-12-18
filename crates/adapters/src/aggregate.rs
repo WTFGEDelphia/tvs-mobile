@@ -38,10 +38,26 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
     let mut parsed: HashMap<&str, Vec<crate::RawSource>> = HashMap::new();
     for seed in seeds {
         match unpack(&seed.payload).and_then(|text| parse_detailed(seed.format, &text)) {
-            Ok((sources, notes)) => {
+            Ok((mut sources, notes)) => {
                 for note in notes {
                     errors.push(format!("seed {}: {note}", seed.name));
                 }
+                // Resolve relative api paths once, up front, so the
+                // subtract diff and de-duplication see the same keys.
+                // Anything still not http(s) is dropped with a note
+                // instead of leaking into subscriptions.
+                sources.retain_mut(|raw| {
+                    raw.api_url = resolve_relative(seed.base_url.as_deref(), &raw.api_url);
+                    let ok =
+                        raw.api_url.starts_with("http://") || raw.api_url.starts_with("https://");
+                    if !ok {
+                        errors.push(format!(
+                            "seed {}: dropped unresolvable api {:?}",
+                            seed.name, raw.api_url
+                        ));
+                    }
+                    ok
+                });
                 parsed.insert(&seed.name, sources);
             }
             Err(e) => errors.push(format!("seed {}: {e}", seed.name)),
@@ -61,7 +77,7 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
             .map(|list| list.iter().map(|s| normalize_url(&s.api_url)).collect())
             .unwrap_or_default();
         for raw in sources {
-            let api_url = resolve_relative(seed.base_url.as_deref(), &raw.api_url);
+            let api_url = raw.api_url.clone();
             let key = normalize_url(&api_url);
             let mut status = seed.tier;
             if seed.subtract.is_some() && !subtracted.contains(&key) {
@@ -138,29 +154,11 @@ fn resolve_relative(base_url: Option<&str>, api_url: &str) -> String {
     if api_url.starts_with("http://") || api_url.starts_with("https://") {
         return api_url.to_owned();
     }
-    let Some(base) = base_url else {
+    let Some(base) = base_url.and_then(|b| url::Url::parse(b).ok()) else {
         return api_url.to_owned();
     };
-    let Some((scheme, rest)) = base.split_once("://") else {
-        return api_url.to_owned();
-    };
-    let authority = rest.split('/').next().unwrap_or(rest);
-    if let Some(path) = api_url.strip_prefix('/') {
-        return format!("{scheme}://{authority}/{path}");
-    }
-    // ./ or ../ relative to the seed's directory.
-    let mut segments: Vec<&str> = rest.split('/').skip(1).collect();
-    segments.pop(); // seed file name
-    for part in api_url.split('/') {
-        match part {
-            "." | "" => {}
-            ".." => {
-                segments.pop();
-            }
-            other => segments.push(other),
-        }
-    }
-    format!("{scheme}://{authority}/{}", segments.join("/"))
+    base.join(api_url)
+        .map_or_else(|_| api_url.to_owned(), |u| u.to_string())
 }
 
 /// Normalize for de-duplication: lowercase scheme/host, drop default

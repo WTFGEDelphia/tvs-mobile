@@ -116,13 +116,18 @@ fn aes_unpack(hex: &str) -> Result<String, String> {
     use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 
     let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-    let decoded_bytes = hex_decode(&hex).ok_or("aes payload is not hex")?;
-    let decoded = String::from_utf8_lossy(&decoded_bytes).to_lowercase();
-    let key_start = decoded.find("$#").ok_or("aes payload has no key")? + 2;
-    let key_end = decoded[key_start..]
-        .find("#$")
-        .map(|i| key_start + i)
-        .ok_or("aes payload has no key terminator")?;
+    // Byte-wise (latin-1 style): malformed payloads must error, not
+    // panic on a char boundary.
+    let mut decoded = hex_decode(&hex).ok_or("aes payload is not hex")?;
+    decoded.make_ascii_lowercase();
+    let find = |needle: &[u8], from: usize| {
+        decoded[from..]
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .map(|i| from + i)
+    };
+    let key_start = find(b"$#", 0).ok_or("aes payload has no key")? + 2;
+    let key_end = find(b"#$", key_start).ok_or("aes payload has no key terminator")?;
     let key = pad_end(&decoded[key_start..key_end]);
     if decoded.len() < 13 {
         return Err("aes payload too short for IV".to_owned());
@@ -137,18 +142,16 @@ fn aes_unpack(hex: &str) -> Result<String, String> {
         return Err("aes ciphertext is empty".to_owned());
     }
     let mut buf = hex_decode(&hex[cipher_start..cipher_end]).ok_or("aes ciphertext is not hex")?;
-    let plain = cbc::Decryptor::<aes::Aes128>::new(key.as_bytes().into(), iv.as_bytes().into())
+    let plain = cbc::Decryptor::<aes::Aes128>::new((&key).into(), (&iv).into())
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
         .map_err(|_| "aes decryption failed".to_owned())?;
     Ok(decode_text(plain))
 }
 
-fn pad_end(value: &str) -> String {
-    let mut out = value.to_owned();
-    while out.len() < 16 {
-        out.push('0');
-    }
-    out.truncate(16);
+fn pad_end(value: &[u8]) -> [u8; 16] {
+    let mut out = [b'0'; 16];
+    let n = value.len().min(16);
+    out[..n].copy_from_slice(&value[..n]);
     out
 }
 
@@ -199,15 +202,14 @@ mod tests {
     /// `$#<key>#$` + hex ciphertext + hex of the 13-char IV tail.
     fn fongmi_aes_payload() -> String {
         use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
-        let key = pad_end("mykey");
+        let key = pad_end(b"mykey");
         let iv_tail = "ivstring12345"; // 13 chars
-        let iv = pad_end(iv_tail);
+        let iv = pad_end(iv_tail.as_bytes());
         let mut buf = vec![0u8; CONFIG.len() + 16];
         buf[..CONFIG.len()].copy_from_slice(CONFIG.as_bytes());
-        let cipher =
-            cbc::Encryptor::<aes::Aes128>::new(key.as_bytes().into(), iv.as_bytes().into())
-                .encrypt_padded_mut::<Pkcs7>(&mut buf, CONFIG.len())
-                .unwrap();
+        let cipher = cbc::Encryptor::<aes::Aes128>::new((&key).into(), (&iv).into())
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, CONFIG.len())
+            .unwrap();
         let hex = |bytes: &[u8]| {
             bytes.iter().fold(String::new(), |mut acc, b| {
                 use std::fmt::Write as _;
@@ -234,6 +236,18 @@ mod tests {
     fn base64_chains_into_aes() {
         let payload = format!("**{}", STANDARD.encode(fongmi_aes_payload()));
         assert_eq!(unpack(payload.as_bytes()).unwrap(), CONFIG);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn unpack_never_panics(data in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..4096)) {
+            let _ = unpack(&data);
+        }
+
+        #[test]
+        fn aes_shaped_garbage_never_panics(tail in "[0-9a-f]{0,200}") {
+            let _ = unpack(format!("2423{tail}").as_bytes());
+        }
     }
 
     #[test]

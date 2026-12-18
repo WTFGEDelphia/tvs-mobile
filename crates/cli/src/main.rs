@@ -291,18 +291,9 @@ fn split_host_port(authority: &str, https: bool) -> (String, u16) {
 }
 
 fn resolve_redirect(current: &str, location: &str) -> String {
-    if location.starts_with("http://") || location.starts_with("https://") {
-        return location.to_owned();
-    }
-    let Some((scheme, rest)) = current.split_once("://") else {
-        return location.to_owned();
-    };
-    let authority = rest.split('/').next().unwrap_or(rest);
-    if let Some(path) = location.strip_prefix('/') {
-        return format!("{scheme}://{authority}/{path}");
-    }
-    let dir = rest.rsplit_once('/').map_or("", |(dir, _)| dir);
-    format!("{scheme}://{dir}/{location}")
+    url::Url::parse(current)
+        .and_then(|base| base.join(location))
+        .map_or_else(|_| location.to_owned(), |u| u.to_string())
 }
 
 #[cfg(test)]
@@ -315,14 +306,13 @@ mod tests {
     fn https_seed_fetch_smoke() {
         #[expect(deprecated, reason = "ring chosen deliberately")]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        // Bypass check_url_host: sandboxed DNS may return fake IPs.
-        // This proves root verification (webpki-roots) works end to end.
-        let agent = ureq::Agent::config_builder().build().new_agent();
-        let mut response = agent
-            .get("https://example.com/")
-            .call()
-            .expect("https fetch works");
-        assert!(response.status().is_success());
-        assert_ne!(response.body_mut().read_to_vec().unwrap().len(), 0);
+        // Full fetch() path: SSRF check, proxy off, redirect loop, root
+        // verification. Sandboxed DNS may return fake IPs and fail the
+        // SSRF check; run on a normal network, or point TVS_SMOKE_URL at
+        // a reachable https seed.
+        let url =
+            std::env::var("TVS_SMOKE_URL").unwrap_or_else(|_| "https://example.com/".to_owned());
+        let body = super::fetch(&url).expect("https fetch works");
+        assert_ne!(body.len(), 0);
     }
 }

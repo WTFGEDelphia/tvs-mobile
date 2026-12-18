@@ -298,6 +298,15 @@ mod tests {
         assert_eq!(sources[0].name, "甲");
     }
 
+    proptest::proptest! {
+        #[test]
+        fn parse_never_panics(text in ".*") {
+            for format in [Format::LibreTv, Format::LunaTv, Format::TvBox, Format::Plain] {
+                let _ = parse(format, &text);
+            }
+        }
+    }
+
     #[test]
     fn plain_and_markdown_table() {
         let text = "| 甲 | https://a.invalid/api |\n乙,https://b.invalid/api\nhttps://c.invalid/api\nno url here";

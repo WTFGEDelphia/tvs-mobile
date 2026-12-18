@@ -221,6 +221,23 @@ impl<'a> FamilyGroup<'a> {
             .expect("family group is non-empty by construction");
         FamilySource { source }
     }
+
+    /// Best variant among members passing `eligible` (e.g. JSON CMS for
+    /// non-`TVBox` clients), ranked by score; ties keep the first.
+    #[must_use]
+    pub fn best_by_where(
+        &self,
+        eligible: impl Fn(&Source) -> bool,
+        score: impl Fn(&Source) -> i64,
+    ) -> Option<FamilySource<'a>> {
+        self.group
+            .members
+            .iter()
+            .filter(|source| eligible(source))
+            .rev()
+            .max_by_key(|source| score(source))
+            .map(|source| FamilySource { source })
+    }
 }
 
 /// A group proven adult-only; see [`FamilyGroup`].
@@ -250,6 +267,23 @@ impl<'a> AdultGroup<'a> {
             .max_by_key(|source| score(source))
             .expect("adult group is non-empty by construction");
         AdultSource { source }
+    }
+
+    /// Best variant among members passing `eligible`; see
+    /// [`FamilyGroup::best_by_where`].
+    #[must_use]
+    pub fn best_by_where(
+        &self,
+        eligible: impl Fn(&Source) -> bool,
+        score: impl Fn(&Source) -> i64,
+    ) -> Option<AdultSource<'a>> {
+        self.group
+            .members
+            .iter()
+            .filter(|source| eligible(source))
+            .rev()
+            .max_by_key(|source| score(source))
+            .map(|source| AdultSource { source })
     }
 }
 

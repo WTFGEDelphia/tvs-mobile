@@ -77,11 +77,19 @@ struct Entry<'a> {
 }
 
 fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_>> {
+    // LibreTV/LunaTV speak JSON CMS only: type absent or 1. TVBox takes
+    // every CMS type. Filter members before picking, so a group whose
+    // best variant is XML still serves its JSON variant elsewhere.
+    let eligible =
+        |source: &Source| client == Client::TvBox || matches!(source.site_type(), None | Some(1));
     let mut out = Vec::new();
     for group in groups {
         match scope {
             Scope::Family => {
-                if let Some(pick) = group.family().map(|g| g.best_by(|_| 0)) {
+                if let Some(pick) = group
+                    .family()
+                    .and_then(|g| g.best_by_where(eligible, |_| 0))
+                {
                     out.push(Entry {
                         source: pick.source(),
                         adult: false,
@@ -89,7 +97,7 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                 }
             }
             Scope::Adult => {
-                if let Some(pick) = group.adult().map(|g| g.best_by(|_| 0)) {
+                if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, |_| 0)) {
                     out.push(Entry {
                         source: pick.source(),
                         adult: true,
@@ -98,7 +106,10 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
             }
             Scope::All => match group.effective_status() {
                 AdultStatus::NonAdult => {
-                    if let Some(pick) = group.family().map(|g| g.best_by(|_| 0)) {
+                    if let Some(pick) = group
+                        .family()
+                        .and_then(|g| g.best_by_where(eligible, |_| 0))
+                    {
                         out.push(Entry {
                             source: pick.source(),
                             adult: false,
@@ -106,7 +117,8 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                     }
                 }
                 AdultStatus::AdultOnly => {
-                    if let Some(pick) = group.adult().map(|g| g.best_by(|_| 0)) {
+                    if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, |_| 0))
+                    {
                         out.push(Entry {
                             source: pick.source(),
                             adult: true,
@@ -124,11 +136,6 @@ fn entries(groups: &[SourceGroup], scope: Scope, client: Client) -> Vec<Entry<'_
                 AdultStatus::Unknown => {}
             },
         }
-    }
-    // XML CMS (type 0) only makes sense in TVBox documents; LibreTV and
-    // LunaTV speak JSON only.
-    if client != Client::TvBox {
-        out.retain(|e| e.source.site_type() != Some(0));
     }
     out
 }

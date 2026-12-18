@@ -17,6 +17,10 @@ flate2 = "1"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 encoding_rs = "0.8.44"
+url = "2.5.9"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"
