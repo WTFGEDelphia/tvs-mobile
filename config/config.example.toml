@@ -9,6 +9,7 @@ public_addr = "127.0.0.1:8911"
 # Admin listener. Keep on loopback; reach it through an SSH tunnel.
 admin_addr = "127.0.0.1:8912"
 # SQLite database directory (snapshot, probe results, tokens).
+# In Docker set data_dir = "/data" (the volume mount point).
 data_dir = "./data"
 # Hours between scheduled refreshes.
 refresh_hours = 6.0

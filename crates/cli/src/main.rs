@@ -398,6 +398,19 @@ fn validate_config(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Map a wildcard bind address to loopback for probing: 0.0.0.0 / ::
+/// are not connect targets everywhere (Linux happens to route them to
+/// loopback), so healthcheck connects to `127.0.0.1` / `::1` instead.
+fn probe_addr(mut socket: std::net::SocketAddr) -> std::net::SocketAddr {
+    if socket.ip().is_unspecified() {
+        socket.set_ip(match socket {
+            std::net::SocketAddr::V4(_) => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::SocketAddr::V6(_) => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        });
+    }
+    socket
+}
+
 fn run_healthcheck(args: &[String]) -> Result<(), String> {
     use std::io::{Read, Write};
     let addr = match flag(args, "--addr") {
@@ -407,17 +420,10 @@ fn run_healthcheck(args: &[String]) -> Result<(), String> {
             None => default_public_addr(),
         },
     };
-    let mut socket: std::net::SocketAddr = addr
-        .parse()
-        .map_err(|e| format!("bad --addr {addr}: {e}"))?;
-    // A wildcard bind address is not a connect target everywhere
-    // (Linux happens to route 0.0.0.0 to loopback); probe loopback.
-    if socket.ip().is_unspecified() {
-        socket.set_ip(match socket {
-            std::net::SocketAddr::V4(_) => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-            std::net::SocketAddr::V6(_) => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-        });
-    }
+    let socket: std::net::SocketAddr = probe_addr(
+        addr.parse()
+            .map_err(|e| format!("bad --addr {addr}: {e}"))?,
+    );
     let mut stream =
         std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_secs(2))
             .map_err(|e| format!("connect {addr}: {e}"))?;
@@ -762,6 +768,16 @@ async fn probe_all(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn healthcheck_wildcard_binds_probe_loopback() {
+        let v4: std::net::SocketAddr = "0.0.0.0:8911".parse().unwrap();
+        assert_eq!(super::probe_addr(v4).to_string(), "127.0.0.1:8911");
+        let v6: std::net::SocketAddr = "[::]:8911".parse().unwrap();
+        assert_eq!(super::probe_addr(v6).to_string(), "[::1]:8911");
+        let specific: std::net::SocketAddr = "192.0.2.1:8911".parse().unwrap();
+        assert_eq!(super::probe_addr(specific), specific);
+    }
+
     #[test]
     fn disabling_adult_and_probe_withdraws_fast_documents() {
         let mut config = super::Config {
