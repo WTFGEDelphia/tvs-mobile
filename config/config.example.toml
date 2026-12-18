@@ -11,6 +11,10 @@ admin_addr = "127.0.0.1:8912"
 # SQLite database directory (snapshot, probe results, tokens).
 # In Docker set data_dir = "/data" (the volume mount point).
 data_dir = "./data"
+# Public base URL used for subscription links in the admin page.
+# Set it when the public surface is on a different domain than the
+# admin page, e.g. public_base_url = "https://tvs.example.com".
+# public_base_url = ""
 # Hours between scheduled refreshes.
 refresh_hours = 6.0
 

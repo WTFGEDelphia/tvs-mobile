@@ -48,6 +48,10 @@ pub struct ServerSettings {
     pub probe_adult: bool,
     /// Vantage point whose probe results rank subscriptions.
     pub vantage: String,
+    /// Public base URL subscriptions are served from, when it differs
+    /// from the admin origin (separate domains). The admin page uses
+    /// it to build subscription links; empty means same origin.
+    pub public_base_url: String,
 }
 
 /// In-memory serving data, swapped wholesale on each refresh.
@@ -588,6 +592,7 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         "probe_enabled": state.settings.probe_enabled,
         "probe_adult": state.settings.probe_adult,
         "vantage": state.settings.vantage,
+        "public_base_url": state.settings.public_base_url,
         "jobs": jobs,
     }))
     .into_response()
@@ -814,6 +819,7 @@ mod tests {
                 probe_enabled: true,
                 probe_adult: true,
                 vantage: "oci".to_owned(),
+                public_base_url: String::new(),
             },
             sha256_hex(ADMIN.as_bytes()),
         );

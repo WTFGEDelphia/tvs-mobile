@@ -41,6 +41,11 @@ struct ServerConfig {
     data_dir: String,
     #[serde(default = "default_refresh_hours")]
     refresh_hours: f64,
+    /// Public base URL for subscription links in the admin page,
+    /// e.g. "https://tvs.example.com" when the public surface is on
+    /// a different domain than the admin page. Empty = admin origin.
+    #[serde(default)]
+    public_base_url: String,
 }
 
 impl Default for ServerConfig {
@@ -50,6 +55,7 @@ impl Default for ServerConfig {
             admin_addr: default_admin_addr(),
             data_dir: default_data_dir(),
             refresh_hours: default_refresh_hours(),
+            public_base_url: String::new(),
         }
     }
 }
@@ -481,6 +487,11 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             probe_enabled: config.probe.enabled,
             probe_adult: config.probe.probe_adult,
             vantage: config.probe.vantage.clone(),
+            public_base_url: config
+                .server
+                .public_base_url
+                .trim_end_matches('/')
+                .to_owned(),
         },
         admin_hash,
     );

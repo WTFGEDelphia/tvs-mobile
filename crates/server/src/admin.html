@@ -79,6 +79,7 @@ function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "-"; }
 
 async function loadAll() {
   const st = await api("/api/v1/status");
+  if (st.public_base_url) $("public-base").value = st.public_base_url;
   $("status").textContent =
     `组 ${st.groups}（family ${st.family} / adult ${st.adult} / mixed ${st.mixed} / unknown ${st.unknown}）` +
     `，快照 ${fmtTime(st.snapshot_at)}，观测点 ${st.vantage}` +
