@@ -1,0 +1,33 @@
+name: Release-plz
+
+# Opens/updates the version+changelog PR against dev on every dev push.
+# Merging that PR (maintainer only, never automatic) tags v<version>,
+# which triggers release.yml (dist) and docker.yml (GHCR).
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-plz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-plz:
+    name: Release PR / tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
