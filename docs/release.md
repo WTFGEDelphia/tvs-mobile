@@ -45,7 +45,8 @@ PR plan 无意义），靠本地 `dist plan` + `dist generate --check` 验证。
 - 在仓库 Settings → Secrets and variables → Actions 里建
   secret `RELEASE_PLZ_TOKEN`，值为上述 token。不要写进仓库文件。
 - 未配置时 workflow 回退 `GITHUB_TOKEN` 并在 run summary 里
-  警告：release PR 能开，但合并后打的 tag 不会触发下游发版。
+  警告：仓库未允许 Actions 创建 PR 时 release PR 开不出来；
+  即使开出来，合并后打的 tag 也不会触发下游发版。
 
 ## 回滚
 
