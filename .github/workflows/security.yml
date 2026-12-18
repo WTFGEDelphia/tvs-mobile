@@ -1,0 +1,24 @@
+name: Security (advisories)
+
+# Scheduled, non-blocking: advisories change without code changes, so
+# they are checked weekly against dev instead of gating every PR.
+# A failure here does not block merges; it surfaces as a failed run.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo-deny advisories (dev)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+      - uses: EmbarkStudios/cargo-deny-action@2739ab21c6af9681b483ae4fe5f3d56604407b2b # v2
+        with:
+          command: check advisories
