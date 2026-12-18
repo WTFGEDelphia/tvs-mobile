@@ -16,7 +16,7 @@ use tvs_mobile_adapters::{
 };
 use tvs_mobile_core::{AdultStatus, SourceGroup};
 use tvs_mobile_probe::{Liveness, PolicyClient, ProbeResult, SpeedTier, Vantage};
-use tvs_mobile_server::{AppState, RuntimeData, ServerSettings};
+use tvs_mobile_server::{AppState, RuntimeData, ServerSettings, apply_overrides};
 use tvs_mobile_store::Store;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -167,7 +167,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: tvs-mobile [--version | healthcheck [--addr <host:port>] | once|export --config <file> --out <dir> | serve --config <file>]"
+                "usage: tvs-mobile [--version | healthcheck [--addr <host:port> | --config <file>] | once|export --config <file> --out <dir> | serve --config <file>]"
             );
             ExitCode::from(2)
         }
@@ -183,9 +183,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 fn run_export(args: &[String]) -> Result<(), String> {
     let config_path = flag(args, "--config").unwrap_or_else(|| "config.toml".to_owned());
     let out_dir = PathBuf::from(flag(args, "--out").unwrap_or_else(|| "out".to_owned()));
-    let text =
-        std::fs::read_to_string(&config_path).map_err(|e| format!("read {config_path}: {e}"))?;
-    let config: Config = toml::from_str(&text).map_err(|e| format!("parse {config_path}: {e}"))?;
+    let config = load_config(&config_path)?;
     if config.seeds.is_empty() {
         return Err("no seeds configured (the repository ships zero default seeds)".to_owned());
     }
@@ -354,30 +352,6 @@ fn probe_target_urls(config: &Config, groups: &[SourceGroup]) -> Vec<String> {
         .collect()
 }
 
-/// Apply persisted manual overrides, rebuilding groups so each override
-/// is set before its source re-enters a group.
-fn apply_overrides(
-    groups: Vec<SourceGroup>,
-    overrides: &HashMap<String, AdultStatus>,
-) -> Vec<SourceGroup> {
-    groups
-        .into_iter()
-        .map(|group| {
-            SourceGroup::new(
-                group
-                    .members()
-                    .iter()
-                    .cloned()
-                    .map(|mut source| {
-                        source.set_manual_override(overrides.get(source.api_url()).copied());
-                        source
-                    })
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
 /// Scores and `-fast` membership from probe results, adjusted by the
 /// liveness state machine: suspect ranks down, unreachable drops out.
 fn scores_from_results(
@@ -407,12 +381,32 @@ fn scores_from_results(
 
 fn load_config(path: &str) -> Result<Config, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
-    toml::from_str(&text).map_err(|e| format!("parse {path}: {e}"))
+    let config: Config = toml::from_str(&text).map_err(|e| format!("parse {path}: {e}"))?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+fn validate_config(config: &Config) -> Result<(), String> {
+    let hours = config.server.refresh_hours;
+    // Duration::from_secs_f64 panics on inf/NaN/negative; reject at
+    // load time with a readable error instead. One week is a sane cap.
+    if !hours.is_finite() || hours <= 0.0 || hours > 24.0 * 7.0 {
+        return Err(format!(
+            "server.refresh_hours must be finite, positive, and at most 168 (got {hours})"
+        ));
+    }
+    Ok(())
 }
 
 fn run_healthcheck(args: &[String]) -> Result<(), String> {
     use std::io::{Read, Write};
-    let addr = flag(args, "--addr").unwrap_or_else(default_public_addr);
+    let addr = match flag(args, "--addr") {
+        Some(addr) => addr,
+        None => match flag(args, "--config") {
+            Some(path) => load_config(&path)?.server.public_addr,
+            None => default_public_addr(),
+        },
+    };
     let socket: std::net::SocketAddr = addr
         .parse()
         .map_err(|e| format!("bad --addr {addr}: {e}"))?;
@@ -480,6 +474,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     // Serve the persisted snapshot immediately; the first refresh
     // replaces it when it lands.
     if let Some((groups, saved_at)) = store.load_snapshot()? {
+        let groups = apply_overrides(groups, &store.overrides()?);
         let results = store.probe_results(&config.probe.vantage)?;
         let liveness = store.liveness_map(&config.probe.vantage)?;
         let (scores, fast_urls) = scores_from_results(&results, &liveness);
@@ -544,18 +539,44 @@ async fn serve_listeners(config: Config, state: std::sync::Arc<AppState>) -> Res
         })
     };
 
-    let public_server = axum::serve(public, tvs_mobile_server::public_router(state.clone()));
-    let admin_server = axum::serve(admin, tvs_mobile_server::admin_router(state));
-    tokio::select! {
-        result = public_server => result.map_err(|e| format!("public server: {e}")),
-        result = admin_server => result.map_err(|e| format!("admin server: {e}")),
-        _ = tokio::signal::ctrl_c() => {
-            println!("shutting down");
-            Ok(())
-        }
-    }?;
+    let public_server = axum::serve(public, tvs_mobile_server::public_router(state.clone()))
+        .with_graceful_shutdown(shutdown_signal());
+    let admin_server = axum::serve(
+        admin,
+        tvs_mobile_server::admin_router(state)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal());
+    let (public_result, admin_result) = tokio::join!(public_server, admin_server);
     periodic.abort();
+    public_result.map_err(|e| format!("public server: {e}"))?;
+    admin_result.map_err(|e| format!("admin server: {e}"))?;
+    println!("shutting down");
     Ok(())
+}
+
+/// Ctrl-C everywhere, plus SIGTERM on Unix: `docker stop` sends
+/// SIGTERM, and as PID 1 the process has no default handler, so
+/// without this every container stop waits out the kill timeout.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }
 
 /// One refresh cycle: fetch seeds, aggregate, apply overrides, probe,
@@ -630,17 +651,11 @@ async fn do_refresh(
         )
     };
 
-    store.save_snapshot(&groups, now)?;
+    // commit_refresh re-reads overrides under the override lock, so a
+    // ruling made while probing survives this refresh.
+    let groups = state.commit_refresh(groups, scores, fast_urls, now)?;
     let family = groups.iter().filter(|g| g.family().is_some()).count();
     let detail = format!("{} groups ({family} family){probe_detail}", groups.len());
-    state.set_data(RuntimeData {
-        groups,
-        scores,
-        fast_urls,
-        snapshot_at: Some(now),
-        last_refresh_at: Some(now),
-        last_error: None,
-    });
     println!("refresh: {detail}");
     Ok(detail)
 }
@@ -760,6 +775,21 @@ mod tests {
         assert!(!stale.iter().any(|n| n == "tvbox-family-fast.json"));
         config.probe.probe_adult = true;
         assert_eq!(super::stale_documents(&config).len(), 0);
+    }
+
+    #[test]
+    fn refresh_hours_must_be_finite_and_sane() {
+        let mut config = super::Config {
+            adult: super::AdultConfig::default(),
+            probe: super::ProbeConfig::default(),
+            server: super::ServerConfig::default(),
+            seeds: Vec::new(),
+        };
+        assert!(super::validate_config(&config).is_ok());
+        for bad in [f64::INFINITY, f64::NAN, 0.0, -1.0, 24.0 * 8.0] {
+            config.server.refresh_hours = bad;
+            assert!(super::validate_config(&config).is_err(), "{bad}");
+        }
     }
 
     /// Live-network smoke test through the full policy client.

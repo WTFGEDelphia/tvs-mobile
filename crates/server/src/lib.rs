@@ -14,11 +14,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -76,6 +77,7 @@ struct Session {
 struct LoginGuard {
     failures: u32,
     locked_until: i64,
+    last_failure_at: i64,
 }
 
 /// Shared server state for both listeners.
@@ -85,9 +87,12 @@ pub struct AppState {
     admin_hash: String,
     data: RwLock<RuntimeData>,
     sessions: Mutex<HashMap<String, Session>>,
-    login: Mutex<LoginGuard>,
+    login: Mutex<HashMap<IpAddr, LoginGuard>>,
     refreshing: AtomicBool,
     refresh_fn: RwLock<Option<RefreshFn>>,
+    /// Serializes override changes against a refresh landing its
+    /// snapshot: whichever runs second sees the other's ruling.
+    override_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -109,9 +114,10 @@ impl AppState {
             admin_hash,
             data: RwLock::new(RuntimeData::default()),
             sessions: Mutex::new(HashMap::new()),
-            login: Mutex::new(LoginGuard::default()),
+            login: Mutex::new(HashMap::new()),
             refreshing: AtomicBool::new(false),
             refresh_fn: RwLock::new(None),
+            override_lock: Mutex::new(()),
         })
     }
 
@@ -127,6 +133,39 @@ impl AppState {
     /// Panics if the data lock is poisoned.
     pub fn set_data(&self, data: RuntimeData) {
         *self.data.write().expect("data lock") = data;
+    }
+
+    /// Land a finished refresh: re-read the override table and apply
+    /// it to `groups` before persisting the snapshot and swapping
+    /// serving data, all under the same lock `set_override` takes.
+    /// An override ruled while the refresh was probing therefore
+    /// survives the refresh instead of being overwritten by the
+    /// stale groups the refresh aggregated minutes earlier.
+    ///
+    /// # Errors
+    /// Returns a message on database failure.
+    ///
+    /// # Panics
+    /// Panics if an internal lock is poisoned.
+    pub fn commit_refresh(
+        &self,
+        groups: Vec<SourceGroup>,
+        scores: HashMap<String, i64>,
+        fast_urls: HashSet<String>,
+        now: i64,
+    ) -> Result<Vec<SourceGroup>, String> {
+        let _guard = self.override_lock.lock().expect("override lock");
+        let groups = apply_overrides(groups, &self.store.overrides()?);
+        self.store.save_snapshot(&groups, now)?;
+        self.set_data(RuntimeData {
+            groups: groups.clone(),
+            scores,
+            fast_urls,
+            snapshot_at: Some(now),
+            last_refresh_at: Some(now),
+            last_error: None,
+        });
+        Ok(groups)
     }
 
     /// Install the refresh callback (CLI wiring).
@@ -167,6 +206,9 @@ impl AppState {
         }
         let state = self.clone();
         tokio::spawn(async move {
+            // Drop guard: a panic anywhere in the refresh (or in the
+            // bookkeeping below) must not wedge `refreshing` forever.
+            let _guard = RefreshGuard(state.clone());
             let outcome = refresh().await;
             let now = now_unix();
             {
@@ -181,10 +223,43 @@ impl AppState {
             if let Err(e) = state.store.record_job("refresh", &detail, now) {
                 eprintln!("warning: record refresh job: {e}");
             }
-            state.refreshing.store(false, Ordering::SeqCst);
         });
         Ok(())
     }
+}
+
+/// Resets the single-flight flag on drop, panic included.
+struct RefreshGuard(Arc<AppState>);
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.0.refreshing.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Apply persisted manual overrides, rebuilding groups so each
+/// override is set before its source re-enters a group.
+#[must_use]
+pub fn apply_overrides<S: std::hash::BuildHasher>(
+    groups: Vec<SourceGroup>,
+    overrides: &HashMap<String, AdultStatus, S>,
+) -> Vec<SourceGroup> {
+    groups
+        .into_iter()
+        .map(|group| {
+            SourceGroup::new(
+                group
+                    .members()
+                    .iter()
+                    .cloned()
+                    .map(|mut source| {
+                        source.set_manual_override(overrides.get(source.api_url()).copied());
+                        source
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// Public router: health and token-protected subscriptions.
@@ -256,7 +331,14 @@ async fn subscription(
     let Some(scope) = scope_of(scope_name) else {
         return json_error(StatusCode::NOT_FOUND, "unknown scope");
     };
-    // Withdrawn tiers 404 regardless of the token presented.
+    // Verify the token before judging the tier: an unauthenticated
+    // caller must not learn from a 404-vs-401 split whether the
+    // adult tier (or probing) is enabled.
+    match state.store.verify_token(&token, scope_name, now_unix()) {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::UNAUTHORIZED, "invalid token"),
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
     if scope != Scope::Family && !state.settings.adult_enabled {
         return json_error(StatusCode::NOT_FOUND, "adult tier disabled");
     }
@@ -265,11 +347,6 @@ async fn subscription(
     }
     if fast && scope != Scope::Family && !state.settings.probe_adult {
         return json_error(StatusCode::NOT_FOUND, "adult probing disabled");
-    }
-    match state.store.verify_token(&token, scope_name, now_unix()) {
-        Ok(true) => {}
-        Ok(false) => return json_error(StatusCode::UNAUTHORIZED, "invalid token"),
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
     let doc = {
         let data = state.data.read().expect("data lock");
@@ -314,8 +391,24 @@ async fn subscription(
         .into_response()
 }
 
-async fn admin_page() -> Html<&'static str> {
-    Html(include_str!("admin.html"))
+async fn admin_page() -> Response {
+    (
+        [
+            (
+                header::CONTENT_SECURITY_POLICY,
+                // The page is one embedded file with inline script and
+                // style; everything else is locked down.
+                "default-src 'none'; script-src 'unsafe-inline'; \
+                 style-src 'unsafe-inline'; connect-src 'self'; \
+                 img-src data:; base-uri 'none'; form-action 'self'; \
+                 frame-ancestors 'none'",
+            ),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Html(include_str!("admin.html")),
+    )
+        .into_response()
 }
 
 /// How a request authenticated; cookie sessions need CSRF on mutations.
@@ -336,11 +429,10 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Option<Auth> {
     let session_id = cookie
         .split(';')
         .find_map(|part| part.trim().strip_prefix("tvs_session=").map(str::to_owned))?;
-    let sessions = state.sessions.lock().expect("sessions lock");
+    let mut sessions = state.sessions.lock().expect("sessions lock");
+    let now = now_unix();
+    sessions.retain(|_, session| session.expires_at >= now);
     let session = sessions.get(&sha256_hex(session_id.as_bytes()))?;
-    if session.expires_at < now_unix() {
-        return None;
-    }
     Some(Auth::Session {
         csrf: session.csrf.clone(),
     })
@@ -375,28 +467,43 @@ struct LoginBody {
     token: String,
 }
 
-async fn login(State(state): State<Arc<AppState>>, Json(body): Json<LoginBody>) -> Response {
+async fn login(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<LoginBody>,
+) -> Response {
     let now = now_unix();
+    // Lockout is per source address: one noisy peer must not lock the
+    // admin out.
+    let ip = peer.ip();
     {
-        let guard = state.login.lock().expect("login lock");
-        if guard.locked_until > now {
+        let mut guards = state.login.lock().expect("login lock");
+        guards.retain(|_, guard| guard.locked_until > now || now - guard.last_failure_at < 3600);
+        if guards
+            .get(&ip)
+            .is_some_and(|guard| guard.locked_until > now)
+        {
             return json_error(StatusCode::TOO_MANY_REQUESTS, "login locked, retry later");
         }
     }
     if !ct_eq(&sha256_hex(body.token.as_bytes()), &state.admin_hash) {
-        let mut guard = state.login.lock().expect("login lock");
+        let mut guards = state.login.lock().expect("login lock");
+        let guard = guards.entry(ip).or_default();
         guard.failures += 1;
+        guard.last_failure_at = now;
         if guard.failures >= 5 {
             guard.failures = 0;
             guard.locked_until = now + 60;
         }
         return json_error(StatusCode::UNAUTHORIZED, "bad admin token");
     }
-    state.login.lock().expect("login lock").failures = 0;
+    state.login.lock().expect("login lock").remove(&ip);
     let (Ok(session_id), Ok(csrf)) = (random_hex(32), random_hex(16)) else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "rng failed");
     };
-    state.sessions.lock().expect("sessions lock").insert(
+    let mut sessions = state.sessions.lock().expect("sessions lock");
+    sessions.retain(|_, session| session.expires_at >= now);
+    sessions.insert(
         sha256_hex(session_id.as_bytes()),
         Session {
             csrf: csrf.clone(),
@@ -665,6 +772,10 @@ async fn set_override(
             None => return json_error(StatusCode::BAD_REQUEST, "unknown status"),
         },
     };
+    // Serialize against a refresh landing its snapshot: the ruling
+    // and the refresh's re-read of the override table must not
+    // interleave, or the refresh overwrites this ruling.
+    let _guard = state.override_lock.lock().expect("override lock");
     if let Err(e) = state.store.set_override(&body.api_url, status, now_unix()) {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
@@ -673,22 +784,7 @@ async fn set_override(
     let overrides = state.store.overrides().unwrap_or_default();
     let groups = {
         let mut data = state.data.write().expect("data lock");
-        data.groups = std::mem::take(&mut data.groups)
-            .into_iter()
-            .map(|group| {
-                SourceGroup::new(
-                    group
-                        .members()
-                        .iter()
-                        .cloned()
-                        .map(|mut source| {
-                            source.set_manual_override(overrides.get(source.api_url()).copied());
-                            source
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
+        data.groups = apply_overrides(std::mem::take(&mut data.groups), &overrides);
         data.groups.clone()
     };
     if let Err(e) = state.store.save_snapshot(&groups, now_unix()) {
@@ -819,6 +915,7 @@ mod tests {
         let (state, _family, adult) = fixture(false);
         let app = public_router(state);
         let response = app
+            .clone()
             .oneshot(
                 Request::get(format!("/s/{adult}/sub/tvbox/adult.json"))
                     .body(Body::empty())
@@ -827,6 +924,115 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // An invalid token gets the same 401 as on the family tier:
+        // no 404-vs-401 oracle for whether the adult tier is on.
+        let response = app
+            .oneshot(
+                Request::get("/s/tvs_wrong/sub/tvbox/adult.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn override_ruled_during_refresh_survives_it() {
+        let (state, family, _adult) = fixture(true);
+        // The refresh aggregated these groups before the ruling below.
+        let stale_groups = vec![
+            SourceGroup::single(Source::new(
+                "clean",
+                "https://a.invalid/api",
+                AdultStatus::NonAdult,
+            )),
+            SourceGroup::single(Source::new(
+                "adult",
+                "https://b.invalid/api",
+                AdultStatus::AdultOnly,
+            )),
+        ];
+        // Admin rules the clean source mixed while probing runs.
+        let admin = admin_router(state.clone());
+        let response = admin
+            .oneshot(
+                Request::put("/api/v1/overrides")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {ADMIN}"))
+                    .body(Body::from(
+                        json!({ "api_url": "https://a.invalid/api", "status": "mixed" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // Refresh lands with its stale groups: the ruling must win in
+        // both the serving data and the persisted snapshot.
+        state
+            .commit_refresh(stale_groups, HashMap::new(), HashSet::new(), 2)
+            .unwrap();
+        let public = public_router(state.clone());
+        let response = public
+            .oneshot(
+                Request::get(format!("/s/{family}/sub/plain/family.txt"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!body_text(response).await.contains("a.invalid"));
+        let (snapshot, _) = state.store().load_snapshot().unwrap().unwrap();
+        assert!(snapshot.iter().all(|group| {
+            group.family().is_none()
+                || group
+                    .members()
+                    .iter()
+                    .all(|member| member.api_url() != "https://a.invalid/api")
+        }));
+    }
+
+    #[tokio::test]
+    async fn panicking_refresh_does_not_wedge_single_flight() {
+        let (state, _family, _adult) = fixture(true);
+        state.set_refresh_fn(Arc::new(|| Box::pin(async { panic!("refresh exploded") })));
+        state.trigger_refresh().unwrap();
+        for _ in 0..100 {
+            if !state.is_refreshing() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!state.is_refreshing());
+        // A later refresh can start again (and panic again, harmlessly).
+        state.trigger_refresh().unwrap();
+    }
+
+    #[tokio::test]
+    async fn admin_page_carries_security_headers() {
+        let (state, _family, _adult) = fixture(true);
+        let app = admin_router(state);
+        let response = app
+            .oneshot(Request::get("/admin").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert!(
+            headers
+                .get(header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+        assert_eq!(headers.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(
+            headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
     }
 
     #[tokio::test]
@@ -860,6 +1066,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::post("/api/v1/login")
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(json!({ "token": ADMIN }).to_string()))
                     .unwrap(),
@@ -909,6 +1116,7 @@ mod tests {
         let response = app
             .oneshot(
                 Request::post("/api/v1/login")
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))))
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(json!({ "token": "wrong" }).to_string()))
                     .unwrap(),

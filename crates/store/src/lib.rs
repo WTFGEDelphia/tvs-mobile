@@ -111,6 +111,10 @@ pub struct JobInfo {
 #[derive(Debug)]
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Last `last_used_at` write per token id, for throttling: a
+    /// subscription fetch must not take the global write lock's
+    /// database write path more than once a minute per token.
+    token_touch: Mutex<HashMap<i64, i64>>,
 }
 
 const SCHEMA: &str = "
@@ -209,6 +213,7 @@ impl Store {
             .map_err(|e| format!("schema: {e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
+            token_touch: Mutex::new(HashMap::new()),
         })
     }
 
@@ -520,6 +525,9 @@ impl Store {
     ///
     /// # Errors
     /// Returns a message on database failure.
+    ///
+    /// # Panics
+    /// Panics if an internal mutex is poisoned.
     pub fn verify_token(&self, token: &str, scope: &str, now: i64) -> Result<bool, String> {
         let presented = sha256_hex(token.as_bytes());
         let conn = self.lock();
@@ -543,11 +551,22 @@ impl Store {
         }
         drop(stmt);
         if let Some(id) = matched {
-            conn.execute(
-                "UPDATE tokens SET last_used_at = ?1 WHERE id = ?2",
-                params![now, id],
-            )
-            .map_err(|e| format!("token touch: {e}"))?;
+            let due = {
+                let mut touch = self.token_touch.lock().expect("token touch mutex");
+                if touch.get(&id).is_some_and(|last| now - last < 60) {
+                    false
+                } else {
+                    touch.insert(id, now);
+                    true
+                }
+            };
+            if due {
+                conn.execute(
+                    "UPDATE tokens SET last_used_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(|e| format!("token touch: {e}"))?;
+            }
             Ok(true)
         } else {
             Ok(false)
@@ -694,6 +713,12 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert!(!listed[0].masked.contains(&token[4..12]));
         assert_eq!(listed[0].last_used_at, Some(11));
+        // Throttled: a use 30s later does not rewrite last_used_at;
+        // after a minute it does.
+        assert!(store.verify_token(&token, "family", 41).unwrap());
+        assert_eq!(store.list_tokens().unwrap()[0].last_used_at, Some(11));
+        assert!(store.verify_token(&token, "family", 71).unwrap());
+        assert_eq!(store.list_tokens().unwrap()[0].last_used_at, Some(71));
         assert!(store.revoke_token(id, 12).unwrap());
         assert!(!store.verify_token(&token, "family", 13).unwrap());
         assert!(!store.revoke_token(id, 14).unwrap());
