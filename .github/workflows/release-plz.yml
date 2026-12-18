@@ -4,6 +4,16 @@ name: Release-plz
 # Merging that PR (maintainer only, never automatic) tags v<version>,
 # which triggers release.yml (dist) and docker.yml (GHCR).
 #
+# Gate (2026-12-18 incident): the action's default runs release-pr and
+# then release in one job. release-pr creates/updates the release PR
+# whose branch contains HEAD, and release-plz's should_release only
+# checks that HEAD is associated with a PR whose branch starts with
+# release-plz- -- it does not check that the PR was merged. So the
+# same run that opened PR #12 also tagged v0.1.0 despite
+# release_always=false. Therefore: split jobs, run release FIRST and
+# only when HEAD is associated with a MERGED release-plz-* PR into
+# dev, then run release-pr. Ordinary dev pushes never tag.
+#
 # The tag MUST be pushed with a non-GITHUB_TOKEN credential: events
 # caused by GITHUB_TOKEN do not create new workflow runs, so a tag
 # pushed with it would never trigger release.yml/docker.yml.
@@ -23,14 +33,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-plz:
-    name: Release PR / tag
+  release:
+    name: Tag (merged release PR only)
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     env:
-      # secrets context is not available in step `if:` conditions.
+      HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
+    outputs:
+      is_release_merge: ${{ steps.gate.outputs.is_release_merge }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Gate on merged release PR
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          merged=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "dev" and (.head.ref | startswith("release-plz-")))] | length')
+          echo "merged release PRs associated with HEAD: $merged"
+          if [ "$merged" -gt 0 ]; then
+            echo "is_release_merge=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release_merge=false" >> "$GITHUB_OUTPUT"
+            echo "Ordinary dev push: release-pr only, no tag." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install pinned toolchain
+        if: steps.gate.outputs.is_release_merge == 'true'
+        run: rustup toolchain install
+      - name: Warn if RELEASE_PLZ_TOKEN is not configured
+        if: steps.gate.outputs.is_release_merge == 'true' && env.HAS_RELEASE_TOKEN != 'true'
+        run: |
+          echo "::warning::RELEASE_PLZ_TOKEN secret is not set; falling back to GITHUB_TOKEN. A tag pushed with GITHUB_TOKEN will NOT trigger release.yml/docker.yml. See docs/release.md."
+      - name: Run release-plz release
+        if: steps.gate.outputs.is_release_merge == 'true'
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+  release-pr:
+    name: Release PR
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
       HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,7 +99,9 @@ jobs:
         run: |
           echo "::warning::RELEASE_PLZ_TOKEN secret is not set; falling back to GITHUB_TOKEN. A tag pushed with GITHUB_TOKEN will NOT trigger release.yml/docker.yml. See docs/release.md."
           echo "⚠️ RELEASE_PLZ_TOKEN not configured — tag will not trigger downstream release workflows." >> "$GITHUB_STEP_SUMMARY"
-      - name: Run release-plz
+      - name: Run release-plz release-pr
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
