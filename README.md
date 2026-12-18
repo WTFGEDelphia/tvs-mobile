@@ -58,7 +58,9 @@ tvs-mobile once --config config.toml --out ./out
 ### Docker
 
 In the container config, bind `public_addr` / `admin_addr` to `0.0.0.0`
-and publish on host loopback only:
+and set `data_dir = "/data"` (the default `./data` only lands on the
+volume by working-directory accident), and publish on host loopback
+only:
 
 ```bash
 docker run -d --name tvs-mobile --read-only --tmpfs /tmp \

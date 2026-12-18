@@ -407,9 +407,17 @@ fn run_healthcheck(args: &[String]) -> Result<(), String> {
             None => default_public_addr(),
         },
     };
-    let socket: std::net::SocketAddr = addr
+    let mut socket: std::net::SocketAddr = addr
         .parse()
         .map_err(|e| format!("bad --addr {addr}: {e}"))?;
+    // A wildcard bind address is not a connect target everywhere
+    // (Linux happens to route 0.0.0.0 to loopback); probe loopback.
+    if socket.ip().is_unspecified() {
+        socket.set_ip(match socket {
+            std::net::SocketAddr::V4(_) => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::SocketAddr::V6(_) => std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        });
+    }
     let mut stream =
         std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_secs(2))
             .map_err(|e| format!("connect {addr}: {e}"))?;
