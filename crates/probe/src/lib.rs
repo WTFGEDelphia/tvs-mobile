@@ -53,6 +53,8 @@ pub struct ProbeResult {
     pub bandwidth_bps: Option<u64>,
     /// Measured segment throughput (bits/s), when measured.
     pub throughput_bps: Option<u64>,
+    /// Time to first byte of the segment download, milliseconds.
+    pub ttfb_ms: Option<u64>,
     /// Failure reason, when not ok.
     pub error: Option<String>,
 }
@@ -76,6 +78,31 @@ impl ProbeResult {
         let latency_penalty =
             i64::try_from(self.latency_ms.unwrap_or(2_000).min(5_000) / 10).unwrap_or(500);
         headroom_milli * 10 - latency_penalty
+    }
+}
+
+/// Speed tier from bitrate headroom (throughput / playlist BANDWIDTH).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeedTier {
+    /// Headroom >= 2x.
+    Fast,
+    /// Headroom 1.2x..2x.
+    Ok,
+    /// Headroom < 1.2x, or unmeasured.
+    Slow,
+}
+
+impl ProbeResult {
+    /// Classify by headroom; unmeasured counts as slow.
+    #[must_use]
+    pub fn tier(&self) -> SpeedTier {
+        match (self.throughput_bps, self.bandwidth_bps) {
+            (Some(t), Some(b)) if b > 0 && t >= b.saturating_mul(2) => SpeedTier::Fast,
+            (Some(t), Some(b)) if b > 0 && t.saturating_mul(10) >= b.saturating_mul(12) => {
+                SpeedTier::Ok
+            }
+            _ => SpeedTier::Slow,
+        }
     }
 }
 
@@ -221,6 +248,59 @@ impl PolicyClient {
         Err(format!("fetch {raw_url}: too many redirects"))
     }
 
+    /// GET reading at most `max_bytes`; hitting the cap is success with
+    /// a truncated body (for throughput measurement), not an error.
+    /// Returns (bytes, ttfb).
+    ///
+    /// # Errors
+    /// Returns a message on policy or network failure.
+    pub async fn get_bytes_capped(
+        &self,
+        raw_url: &str,
+        max_bytes: usize,
+    ) -> Result<(Vec<u8>, Duration), String> {
+        let mut current = Self::check_url(raw_url)?;
+        for _ in 0..=5 {
+            let started = Instant::now();
+            let mut response = self
+                .inner
+                .get(&current)
+                .send()
+                .await
+                .map_err(|e| format!("fetch {current}: {e}"))?;
+            let ttfb = started.elapsed();
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| format!("fetch {current}: redirect without Location"))?
+                    .to_owned();
+                let joined = url::Url::parse(&current)
+                    .and_then(|base| base.join(&location))
+                    .map_err(|e| format!("redirect {location}: {e}"))?;
+                current = Self::check_url(joined.as_str())?;
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(format!("fetch {current}: HTTP {}", response.status()));
+            }
+            let mut body = Vec::new();
+            while body.len() < max_bytes {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let take = (max_bytes - body.len()).min(chunk.len());
+                        body.extend_from_slice(&chunk[..take]);
+                    }
+                    Ok(None) => break,
+                    Err(e) => return Err(format!("fetch {current}: {e}")),
+                }
+            }
+            return Ok((body, ttfb));
+        }
+        Err(format!("fetch {raw_url}: too many redirects"))
+    }
+
     /// Probe one CMS source: list latency, then playlist bandwidth and
     /// first-segment throughput when a play URL is available.
     pub async fn probe_source(&self, api_url: &str, vantage: &Vantage) -> ProbeResult {
@@ -231,6 +311,7 @@ impl PolicyClient {
             latency_ms: None,
             bandwidth_bps: None,
             throughput_bps: None,
+            ttfb_ms: None,
             error: None,
         };
         let list_url = append_query(api_url, "ac=detail&pg=1");
@@ -254,21 +335,45 @@ impl PolicyClient {
         };
         result.ok = true;
         if let Ok(playlist) = self.get_bytes(&play_url, 1024 * 1024).await {
-            let playlist = String::from_utf8_lossy(&playlist);
-            result.bandwidth_bps = parse_bandwidth(&playlist);
-            if let Some(segment) = first_segment(&playlist, &play_url) {
+            let mut playlist = String::from_utf8_lossy(&playlist).into_owned();
+            let mut playlist_url = play_url.clone();
+            // Master playlist: follow the highest-BANDWIDTH variant so
+            // the measured segments match the recorded bandwidth.
+            if let Some((bandwidth, variant)) = best_variant(&playlist, &playlist_url) {
+                result.bandwidth_bps = Some(bandwidth);
+                if let Ok(media) = self.get_bytes(&variant, 1024 * 1024).await {
+                    playlist = String::from_utf8_lossy(&media).into_owned();
+                    playlist_url = variant;
+                }
+            } else {
+                result.bandwidth_bps = parse_bandwidth(&playlist);
+            }
+            let segments = segments(&playlist, &playlist_url, 3);
+            if !segments.is_empty() {
                 let started = Instant::now();
-                if let Ok(bytes) = self.get_bytes(&segment, 2 * 1024 * 1024).await {
+                let mut total = 0usize;
+                let mut ttfb = None;
+                for segment in &segments {
+                    match self.get_bytes_capped(segment, 4 * 1024 * 1024).await {
+                        Ok((bytes, first)) => {
+                            ttfb.get_or_insert(first);
+                            total += bytes.len();
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if total > 0 {
                     let secs = started.elapsed().as_secs_f64().max(0.001);
                     #[expect(
                         clippy::cast_possible_truncation,
                         clippy::cast_precision_loss,
                         clippy::cast_sign_loss,
-                        reason = "throughput estimate, bounded by the 2 MiB cap"
+                        reason = "throughput estimate, bounded by segment caps"
                     )]
                     {
-                        result.throughput_bps = Some((bytes.len() as f64 * 8.0 / secs) as u64);
+                        result.throughput_bps = Some((total as f64 * 8.0 / secs) as u64);
                     }
+                    result.ttfb_ms = ttfb.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
                 }
             }
         }
@@ -318,15 +423,43 @@ fn parse_bandwidth(playlist: &str) -> Option<u64> {
         .max()
 }
 
-fn first_segment(playlist: &str, playlist_url: &str) -> Option<String> {
-    let line = playlist
+/// Highest-BANDWIDTH variant of a master playlist, resolved.
+fn best_variant(playlist: &str, playlist_url: &str) -> Option<(u64, String)> {
+    let mut best: Option<(u64, String)> = None;
+    let mut pending: Option<u64> = None;
+    for line in playlist.lines().map(str::trim) {
+        if line.starts_with("#EXT-X-STREAM-INF") {
+            pending = line
+                .split("BANDWIDTH=")
+                .nth(1)
+                .and_then(|v| v.split([',', ' ']).next())
+                .and_then(|v| v.parse().ok());
+        } else if !line.is_empty() && !line.starts_with('#') {
+            if let Some(bandwidth) = pending.take()
+                && best.as_ref().is_none_or(|(b, _)| bandwidth > *b)
+                && let Ok(joined) = url::Url::parse(playlist_url).and_then(|base| base.join(line))
+            {
+                best = Some((bandwidth, joined.to_string()));
+            }
+        }
+    }
+    best
+}
+
+/// First `limit` media segment URLs of a media playlist, resolved.
+fn segments(playlist: &str, playlist_url: &str, limit: usize) -> Vec<String> {
+    playlist
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
-    url::Url::parse(playlist_url)
-        .and_then(|base| base.join(line))
-        .ok()
-        .map(|u| u.to_string())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|line| {
+            url::Url::parse(playlist_url)
+                .and_then(|base| base.join(line))
+                .ok()
+                .map(|u| u.to_string())
+        })
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
@@ -349,6 +482,7 @@ mod tests {
             latency_ms: Some(100),
             bandwidth_bps: Some(2_000_000),
             throughput_bps: Some(10_000_000),
+            ttfb_ms: Some(50),
             error: None,
         };
         let mut slow = base.clone();
@@ -378,9 +512,17 @@ mod tests {
     fn playlist_parsing() {
         let playlist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nhi.m3u8\n";
         assert_eq!(parse_bandwidth(playlist), Some(2_500_000));
+        let (bandwidth, variant) =
+            best_variant(playlist, "https://cdn.invalid/v/index.m3u8").unwrap();
+        assert_eq!(bandwidth, 2_500_000);
+        assert_eq!(variant, "https://cdn.invalid/v/hi.m3u8");
+        let media = "#EXTM3U\n#EXTINF:6,\nseg1.ts\n#EXTINF:6,\nseg2.ts\n";
         assert_eq!(
-            first_segment(playlist, "https://cdn.invalid/v/index.m3u8").unwrap(),
-            "https://cdn.invalid/v/low.m3u8"
+            segments(media, "https://cdn.invalid/v/hi.m3u8", 3),
+            vec![
+                "https://cdn.invalid/v/seg1.ts".to_owned(),
+                "https://cdn.invalid/v/seg2.ts".to_owned()
+            ]
         );
     }
 

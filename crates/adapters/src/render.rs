@@ -144,6 +144,9 @@ fn entries<'a, S: std::hash::BuildHasher>(
             },
         }
     }
+    // Probed-dead sources (score at the unreachable floor) are dropped
+    // rather than occupying subscription slots; unscored sources stay.
+    out.retain(|e| rank(e.source) > -500_000);
     // Rank by probe score when available; stable sort keeps the
     // original order among unscored/equal entries.
     out.sort_by_key(|e| std::cmp::Reverse(rank(e.source)));

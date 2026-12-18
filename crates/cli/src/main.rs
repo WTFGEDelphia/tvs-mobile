@@ -37,6 +37,11 @@ struct ProbeConfig {
     vantage: String,
     #[serde(default = "default_concurrency")]
     concurrency: usize,
+    /// Also probe adult/mixed groups. Requires adult.enabled too;
+    /// default off so the server never fetches adult playlists by
+    /// surprise.
+    #[serde(default)]
+    probe_adult: bool,
 }
 
 impl Default for ProbeConfig {
@@ -45,6 +50,7 @@ impl Default for ProbeConfig {
             enabled: false,
             vantage: default_vantage(),
             concurrency: default_concurrency(),
+            probe_adult: false,
         }
     }
 }
@@ -180,7 +186,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
         groups.len()
     );
 
-    let scores = probe_scores(&config, &client, &runtime, &groups);
+    let (scores, fast_urls) = probe_scores(&config, &client, &runtime, &groups);
 
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     if !config.adult.enabled {
@@ -214,6 +220,30 @@ fn run_export(args: &[String]) -> Result<(), String> {
             println!("wrote {}", file.display());
         }
     }
+    if config.probe.enabled {
+        // -fast subset: only sources whose headroom tier is Fast.
+        let fast_scores: HashMap<String, i64> = scores
+            .iter()
+            .filter(|(url, _)| fast_urls.contains(*url))
+            .map(|(url, score)| (url.clone(), *score))
+            .collect();
+        for client in Client::ALL {
+            for scope in Scope::ALL {
+                if !config.adult.enabled && scope != Scope::Family {
+                    continue;
+                }
+                let doc = render_scored(&groups, client, scope, &fast_scores);
+                let file = out_dir.join(format!(
+                    "{}-{}-fast.{}",
+                    client.file_stem(),
+                    scope.file_stem(),
+                    client.extension()
+                ));
+                std::fs::write(&file, doc).map_err(|e| format!("write {}: {e}", file.display()))?;
+                println!("wrote {}", file.display());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -222,15 +252,23 @@ fn probe_scores(
     client: &PolicyClient,
     runtime: &tokio::runtime::Runtime,
     groups: &[tvs_mobile_core::SourceGroup],
-) -> HashMap<String, i64> {
+) -> (HashMap<String, i64>, std::collections::HashSet<String>) {
     let mut scores: HashMap<String, i64> = HashMap::new();
+    let mut fast_urls = std::collections::HashSet::new();
     if !config.probe.enabled {
-        return scores;
+        return (scores, fast_urls);
     }
     let vantage = Vantage(config.probe.vantage.clone());
+    // Only probe groups that will actually be output: family always,
+    // adult/mixed only when both adult.enabled and probe_adult are on.
+    let probe_adult = config.adult.enabled && config.probe.probe_adult;
     let urls: Vec<String> = groups
         .iter()
-        .filter(|g| g.effective_status() != AdultStatus::Unknown)
+        .filter(|g| match g.effective_status() {
+            AdultStatus::NonAdult => true,
+            AdultStatus::AdultOnly | AdultStatus::Mixed => probe_adult,
+            AdultStatus::Unknown => false,
+        })
         .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
@@ -252,9 +290,12 @@ fn probe_scores(
                 result.error.as_deref().unwrap_or("unreachable")
             );
         }
+        if result.tier() == tvs_mobile_probe::SpeedTier::Fast {
+            fast_urls.insert(result.api_url.clone());
+        }
         scores.insert(result.api_url.clone(), result.score());
     }
-    scores
+    (scores, fast_urls)
 }
 
 /// Fetch a seed payload. `http(s)://` URLs go through the policy
@@ -276,13 +317,27 @@ async fn probe_all(
     concurrency: usize,
 ) -> Vec<tvs_mobile_probe::ProbeResult> {
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
+    let host_limits: std::sync::Arc<
+        std::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>,
+    > = std::sync::Arc::default();
     let mut handles = Vec::new();
     for url in urls {
         let client = client.clone();
         let vantage = vantage.clone();
         let semaphore = semaphore.clone();
+        let host = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let host_semaphore = host_limits
+            .lock()
+            .expect("host limits")
+            .entry(host)
+            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
+            .clone();
         handles.push(tokio::spawn(async move {
             let _permit = semaphore.acquire().await.expect("semaphore open");
+            let _host_permit = host_semaphore.acquire().await.expect("semaphore open");
             client.probe_source(&url, &vantage).await
         }));
     }

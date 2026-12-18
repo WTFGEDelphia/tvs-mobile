@@ -1,0 +1,16 @@
+# cargo-deny policy. The hard rule: aws-lc must never enter the tree;
+# ring is the only TLS crypto provider.
+[bans]
+deny = [
+    { name = "aws-lc-rs", reason = "ring is the only TLS crypto provider" },
+    { name = "aws-lc-sys", reason = "ring is the only TLS crypto provider" },
+]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0"]
+confidence-threshold = 0.8
+
+[advisories]
+yanked = "deny"
