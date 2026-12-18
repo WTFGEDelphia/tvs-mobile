@@ -21,11 +21,11 @@ axum = "0.8"
 serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "time", "net", "signal"] }
 toml = "1.2.3"
-tvs-mobile-adapters = { version = "0.1.2", path = "../adapters" }
-tvs-mobile-core = { version = "0.1.2", path = "../core" }
-tvs-mobile-probe = { version = "0.1.2", path = "../probe" }
-tvs-mobile-server = { version = "0.1.2", path = "../server" }
-tvs-mobile-store = { version = "0.1.2", path = "../store" }
+tvs-mobile-adapters = { version = "0.1.3", path = "../adapters" }
+tvs-mobile-core = { version = "0.1.3", path = "../core" }
+tvs-mobile-probe = { version = "0.1.3", path = "../probe" }
+tvs-mobile-server = { version = "0.1.3", path = "../server" }
+tvs-mobile-store = { version = "0.1.3", path = "../store" }
 url = "2.5.9"
 
 [package.metadata.dist]
