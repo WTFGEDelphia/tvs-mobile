@@ -2,7 +2,9 @@
 //!
 //! `once` / `export` fetch the configured seeds, aggregate them,
 //! optionally probe liveness/speed, and write static subscription
-//! documents ranked by probe score. `serve` lands in P3.
+//! documents ranked by probe score. `serve` runs the public
+//! subscription surface and the admin surface on separate listeners,
+//! refreshing from the seeds on a schedule.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -12,26 +14,69 @@ use serde::Deserialize;
 use tvs_mobile_adapters::{
     Client, Format, Scope, SeedInput, aggregate, render_filtered, render_scored,
 };
-use tvs_mobile_core::AdultStatus;
-use tvs_mobile_probe::{PolicyClient, Vantage};
+use tvs_mobile_core::{AdultStatus, SourceGroup};
+use tvs_mobile_probe::{Liveness, PolicyClient, ProbeResult, SpeedTier, Vantage};
+use tvs_mobile_server::{AppState, RuntimeData, ServerSettings};
+use tvs_mobile_store::Store;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Config {
     #[serde(default)]
     adult: AdultConfig,
     #[serde(default)]
     probe: ProbeConfig,
     #[serde(default)]
+    server: ServerConfig,
+    #[serde(default)]
     seeds: Vec<SeedConfig>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+struct ServerConfig {
+    #[serde(default = "default_public_addr")]
+    public_addr: String,
+    #[serde(default = "default_admin_addr")]
+    admin_addr: String,
+    #[serde(default = "default_data_dir")]
+    data_dir: String,
+    #[serde(default = "default_refresh_hours")]
+    refresh_hours: f64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            public_addr: default_public_addr(),
+            admin_addr: default_admin_addr(),
+            data_dir: default_data_dir(),
+            refresh_hours: default_refresh_hours(),
+        }
+    }
+}
+
+fn default_public_addr() -> String {
+    "127.0.0.1:8911".to_owned()
+}
+
+fn default_admin_addr() -> String {
+    "127.0.0.1:8912".to_owned()
+}
+
+fn default_data_dir() -> String {
+    "./data".to_owned()
+}
+
+fn default_refresh_hours() -> f64 {
+    6.0
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 struct AdultConfig {
     #[serde(default)]
     enabled: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct ProbeConfig {
     #[serde(default)]
     enabled: bool,
@@ -65,7 +110,7 @@ fn default_concurrency() -> usize {
     16
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct SeedConfig {
     name: String,
     url: String,
@@ -96,13 +141,23 @@ fn main() -> ExitCode {
             println!("tvs-mobile {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some("healthcheck") => {
-            // Placeholder until the server lands: the process itself is up.
-            // Do not wire this to a Docker HEALTHCHECK yet — it would
-            // report healthy for a server that does not exist.
-            println!("ok");
-            ExitCode::SUCCESS
-        }
+        Some("healthcheck") => match run_healthcheck(&args[1..]) {
+            Ok(()) => {
+                println!("ok");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("unhealthy: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("serve") => match run_serve(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("once" | "export") => match run_export(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -112,7 +167,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: tvs-mobile [--version | healthcheck | once|export --config <file> --out <dir>]"
+                "usage: tvs-mobile [--version | healthcheck [--addr <host:port>] | once|export --config <file> --out <dir> | serve --config <file>]"
             );
             ExitCode::from(2)
         }
@@ -280,6 +335,316 @@ fn write_documents(
     Ok(())
 }
 
+/// URLs worth probing: only groups that will actually be output.
+/// Family always; adult/mixed only when both adult.enabled and
+/// `probe_adult` are on, so the server never fetches adult playlists
+/// by surprise.
+fn probe_target_urls(config: &Config, groups: &[SourceGroup]) -> Vec<String> {
+    let probe_adult = config.adult.enabled && config.probe.probe_adult;
+    groups
+        .iter()
+        .filter(|g| match g.effective_status() {
+            AdultStatus::NonAdult => true,
+            AdultStatus::AdultOnly | AdultStatus::Mixed => probe_adult,
+            AdultStatus::Unknown => false,
+        })
+        .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Apply persisted manual overrides, rebuilding groups so each override
+/// is set before its source re-enters a group.
+fn apply_overrides(
+    groups: Vec<SourceGroup>,
+    overrides: &HashMap<String, AdultStatus>,
+) -> Vec<SourceGroup> {
+    groups
+        .into_iter()
+        .map(|group| {
+            SourceGroup::new(
+                group
+                    .members()
+                    .iter()
+                    .cloned()
+                    .map(|mut source| {
+                        source.set_manual_override(overrides.get(source.api_url()).copied());
+                        source
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Scores and `-fast` membership from probe results, adjusted by the
+/// liveness state machine: suspect ranks down, unreachable drops out.
+fn scores_from_results(
+    results: &[ProbeResult],
+    liveness: &HashMap<String, Liveness>,
+) -> (HashMap<String, i64>, std::collections::HashSet<String>) {
+    let mut scores = HashMap::new();
+    let mut fast_urls = std::collections::HashSet::new();
+    for result in results {
+        let state = liveness.get(&result.api_url).copied();
+        let score = match state {
+            Some(Liveness::Unreachable) => -1_000_000,
+            Some(Liveness::Suspect) => result.score() - 10_000,
+            _ => result.score(),
+        };
+        if result.ok
+            && result.tier() == SpeedTier::Fast
+            && state != Some(Liveness::Suspect)
+            && state != Some(Liveness::Unreachable)
+        {
+            fast_urls.insert(result.api_url.clone());
+        }
+        scores.insert(result.api_url.clone(), score);
+    }
+    (scores, fast_urls)
+}
+
+fn load_config(path: &str) -> Result<Config, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+    toml::from_str(&text).map_err(|e| format!("parse {path}: {e}"))
+}
+
+fn run_healthcheck(args: &[String]) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let addr = flag(args, "--addr").unwrap_or_else(default_public_addr);
+    let socket: std::net::SocketAddr = addr
+        .parse()
+        .map_err(|e| format!("bad --addr {addr}: {e}"))?;
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_secs(2))
+            .map_err(|e| format!("connect {addr}: {e}"))?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(|e| format!("timeout setup: {e}"))?;
+    stream
+        .write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .map_err(|e| format!("write: {e}"))?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|e| format!("read: {e}"))?;
+    if response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200") {
+        Ok(())
+    } else {
+        Err(format!(
+            "unexpected response: {}",
+            response.lines().next().unwrap_or("(empty)")
+        ))
+    }
+}
+
+fn run_serve(args: &[String]) -> Result<(), String> {
+    let config_path = flag(args, "--config").unwrap_or_else(|| "config.toml".to_owned());
+    let config = load_config(&config_path)?;
+    let data_dir = PathBuf::from(&config.server.data_dir);
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| format!("create {}: {e}", data_dir.display()))?;
+    let store = std::sync::Arc::new(Store::open(&data_dir.join("tvs-mobile.db"))?);
+
+    // Admin token: env wins; otherwise a generated token whose hash is
+    // persisted and whose plaintext prints exactly once, on first run.
+    let admin_hash = if let Ok(token) = std::env::var("TVS_ADMIN_TOKEN") {
+        if token.is_empty() {
+            return Err("TVS_ADMIN_TOKEN is set but empty".to_owned());
+        }
+        let hash = tvs_mobile_store::sha256_hex(token.as_bytes());
+        store.meta_set("admin_token_hash", &hash)?;
+        hash
+    } else if let Some(hash) = store.meta_get("admin_token_hash")? {
+        hash
+    } else {
+        let token = format!("tvs_admin_{}", tvs_mobile_store::random_hex(24)?);
+        let hash = tvs_mobile_store::sha256_hex(token.as_bytes());
+        store.meta_set("admin_token_hash", &hash)?;
+        println!("admin token (shown once, store it now): {token}");
+        hash
+    };
+
+    let state = AppState::new(
+        store.clone(),
+        ServerSettings {
+            adult_enabled: config.adult.enabled,
+            probe_enabled: config.probe.enabled,
+            probe_adult: config.probe.probe_adult,
+            vantage: config.probe.vantage.clone(),
+        },
+        admin_hash,
+    );
+
+    // Serve the persisted snapshot immediately; the first refresh
+    // replaces it when it lands.
+    if let Some((groups, saved_at)) = store.load_snapshot()? {
+        let results = store.probe_results(&config.probe.vantage)?;
+        let liveness = store.liveness_map(&config.probe.vantage)?;
+        let (scores, fast_urls) = scores_from_results(&results, &liveness);
+        println!("loaded snapshot: {} groups from {saved_at}", groups.len());
+        state.set_data(RuntimeData {
+            groups,
+            scores,
+            fast_urls,
+            snapshot_at: Some(saved_at),
+            last_refresh_at: None,
+            last_error: None,
+        });
+    }
+
+    let client = PolicyClient::new()?;
+    {
+        let config = config.clone();
+        let store = store.clone();
+        let weak = std::sync::Arc::downgrade(&state);
+        state.set_refresh_fn(std::sync::Arc::new(move || {
+            let config = config.clone();
+            let client = client.clone();
+            let store = store.clone();
+            let weak = weak.clone();
+            Box::pin(async move {
+                let state = weak.upgrade().ok_or_else(|| "server gone".to_owned())?;
+                do_refresh(&config, &client, &store, &state).await
+            })
+        }));
+    }
+
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| format!("runtime: {e}"))?;
+    runtime.block_on(serve_listeners(config, state))
+}
+
+async fn serve_listeners(config: Config, state: std::sync::Arc<AppState>) -> Result<(), String> {
+    let public = tokio::net::TcpListener::bind(&config.server.public_addr)
+        .await
+        .map_err(|e| format!("bind {}: {e}", config.server.public_addr))?;
+    let admin = tokio::net::TcpListener::bind(&config.server.admin_addr)
+        .await
+        .map_err(|e| format!("bind {}: {e}", config.server.admin_addr))?;
+    println!("public surface on http://{}", config.server.public_addr);
+    println!("admin surface on http://{}/admin", config.server.admin_addr);
+
+    if let Err(e) = state.trigger_refresh() {
+        eprintln!("warning: initial refresh: {e}");
+    }
+    let period =
+        std::time::Duration::from_secs_f64((config.server.refresh_hours * 3600.0).max(60.0));
+    let periodic = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(period);
+            ticker.tick().await; // initial refresh already triggered
+            loop {
+                ticker.tick().await;
+                if let Err(e) = state.trigger_refresh() {
+                    eprintln!("warning: scheduled refresh skipped: {e}");
+                }
+            }
+        })
+    };
+
+    let public_server = axum::serve(public, tvs_mobile_server::public_router(state.clone()));
+    let admin_server = axum::serve(admin, tvs_mobile_server::admin_router(state));
+    tokio::select! {
+        result = public_server => result.map_err(|e| format!("public server: {e}")),
+        result = admin_server => result.map_err(|e| format!("admin server: {e}")),
+        _ = tokio::signal::ctrl_c() => {
+            println!("shutting down");
+            Ok(())
+        }
+    }?;
+    periodic.abort();
+    Ok(())
+}
+
+/// One refresh cycle: fetch seeds, aggregate, apply overrides, probe,
+/// persist snapshot/probe/liveness, swap serving data. A total seed
+/// failure keeps the previous snapshot serving.
+async fn do_refresh(
+    config: &Config,
+    client: &PolicyClient,
+    store: &Store,
+    state: &AppState,
+) -> Result<String, String> {
+    if config.seeds.is_empty() {
+        return Err("no seeds configured (the repository ships zero default seeds)".to_owned());
+    }
+    let names: std::collections::HashSet<&str> =
+        config.seeds.iter().map(|s| s.name.as_str()).collect();
+    let mut inputs = Vec::new();
+    for seed in &config.seeds {
+        let format = Format::from_name(&seed.format)
+            .ok_or_else(|| format!("seed {}: unknown format {}", seed.name, seed.format))?;
+        if let Some(subtract) = &seed.subtract
+            && !names.contains(subtract.as_str())
+        {
+            return Err(format!(
+                "seed {}: subtract references unknown seed {subtract:?}",
+                seed.name
+            ));
+        }
+        let payload = match fetch(client, &seed.url).await {
+            Ok(payload) => payload,
+            Err(e) => {
+                eprintln!("warning: seed {}: {e}", seed.name);
+                Vec::new()
+            }
+        };
+        inputs.push(SeedInput {
+            name: seed.name.clone(),
+            format,
+            tier: tier_of(&seed.name, seed.tier.as_deref())?,
+            subtract: seed.subtract.clone(),
+            payload,
+            base_url: Some(seed.url.clone()),
+        });
+    }
+    if inputs.iter().all(|i| i.payload.is_empty()) {
+        return Err("every seed failed to fetch; keeping previous snapshot".to_owned());
+    }
+    let (groups, errors) = aggregate(&inputs);
+    for error in &errors {
+        eprintln!("warning: {error}");
+    }
+    let groups = apply_overrides(groups, &store.overrides()?);
+
+    let now = tvs_mobile_store::now_unix();
+    let (scores, fast_urls, probe_detail) = if config.probe.enabled {
+        let vantage = Vantage(config.probe.vantage.clone());
+        let urls = probe_target_urls(config, &groups);
+        let results = probe_all(client, urls, &vantage, config.probe.concurrency.max(1)).await;
+        let mut liveness = HashMap::new();
+        for result in &results {
+            liveness.insert(result.api_url.clone(), store.record_probe(result, now)?);
+        }
+        let ok = results.iter().filter(|r| r.ok).count();
+        let detail = format!(", probe {ok}/{} reachable", results.len());
+        let (scores, fast) = scores_from_results(&results, &liveness);
+        (scores, fast, detail)
+    } else {
+        (
+            HashMap::new(),
+            std::collections::HashSet::new(),
+            String::new(),
+        )
+    };
+
+    store.save_snapshot(&groups, now)?;
+    let family = groups.iter().filter(|g| g.family().is_some()).count();
+    let detail = format!("{} groups ({family} family){probe_detail}", groups.len());
+    state.set_data(RuntimeData {
+        groups,
+        scores,
+        fast_urls,
+        snapshot_at: Some(now),
+        last_refresh_at: Some(now),
+        last_error: None,
+    });
+    println!("refresh: {detail}");
+    Ok(detail)
+}
+
 fn probe_scores(
     config: &Config,
     client: &PolicyClient,
@@ -292,20 +657,7 @@ fn probe_scores(
         return (scores, fast_urls);
     }
     let vantage = Vantage(config.probe.vantage.clone());
-    // Only probe groups that will actually be output: family always,
-    // adult/mixed only when both adult.enabled and probe_adult are on.
-    let probe_adult = config.adult.enabled && config.probe.probe_adult;
-    let urls: Vec<String> = groups
-        .iter()
-        .filter(|g| match g.effective_status() {
-            AdultStatus::NonAdult => true,
-            AdultStatus::AdultOnly | AdultStatus::Mixed => probe_adult,
-            AdultStatus::Unknown => false,
-        })
-        .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .collect();
+    let urls = probe_target_urls(config, groups);
     println!("probing {} sources from vantage {}", urls.len(), vantage.0);
     let results = runtime.block_on(probe_all(
         client,
@@ -392,6 +744,7 @@ mod tests {
         let mut config = super::Config {
             adult: super::AdultConfig { enabled: false },
             probe: super::ProbeConfig::default(),
+            server: super::ServerConfig::default(),
             seeds: Vec::new(),
         };
         let stale = super::stale_documents(&config);

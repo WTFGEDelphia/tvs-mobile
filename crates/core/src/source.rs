@@ -36,6 +36,29 @@ impl AdultStatus {
         }
     }
 
+    /// Stable string form used by persistence and the admin API.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AdultOnly => "adult",
+            Self::Mixed => "mixed",
+            Self::NonAdult => "non_adult",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse the string form written by [`Self::as_str`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "adult" => Some(Self::AdultOnly),
+            "mixed" => Some(Self::Mixed),
+            "non_adult" => Some(Self::NonAdult),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
     /// The stricter of two statuses.
     #[must_use]
     pub fn strictest(self, other: Self) -> Self {
@@ -118,6 +141,18 @@ impl Source {
     /// so a group in memory is always a consistent snapshot.
     pub fn set_manual_override(&mut self, status: Option<AdultStatus>) {
         self.manual_override = status;
+    }
+
+    /// Classified status before any manual override (persistence).
+    #[must_use]
+    pub fn classified_status(&self) -> AdultStatus {
+        self.adult_status
+    }
+
+    /// The operator override, when set (persistence).
+    #[must_use]
+    pub fn manual_override(&self) -> Option<AdultStatus> {
+        self.manual_override
     }
 
     /// The single entry point for adult classification.
