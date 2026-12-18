@@ -13,35 +13,23 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# main carries docs/license/CI only; the Rust workspace lives on dev.
-# Docs-only applies only when main itself has no Cargo.toml: a dev->main
-# PR checks out the merge result (which has one) and builds for real.
+# Development happens on dev; after each release dev is squash-promoted
+# to main, so both branches carry the full workspace and build for real.
 jobs:
   pinned:
     name: Rust (pinned toolchain)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Docs-only branch
-        if: github.ref_name == 'main' && hashFiles('Cargo.toml') == ''
-        run: echo "main carries docs/license/CI only; nothing to build."
-      - name: Workspace must exist on dev
-        if: github.ref_name == 'dev' && hashFiles('Cargo.toml') == ''
-        run: echo "Cargo.toml missing on dev" && exit 1
       - name: Install pinned toolchain
-        if: hashFiles('Cargo.toml') != ''
         run: rustup toolchain install
       - name: Format check
-        if: hashFiles('Cargo.toml') != ''
         run: cargo fmt --all -- --check
       - name: Clippy
-        if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
       - name: aws-lc must not enter the tree
-        if: hashFiles('Cargo.toml') != ''
         run: |
           out=$(cargo tree --locked -i aws-lc-rs 2>&1) && { echo "aws-lc-rs found"; echo "$out"; exit 1; }
           case "$out" in
@@ -49,7 +37,6 @@ jobs:
             *) echo "cargo tree failed unexpectedly:"; echo "$out"; exit 1 ;;
           esac
       - name: cargo-deny
-        if: hashFiles('Cargo.toml') != ''
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check bans licenses
@@ -61,15 +48,9 @@ jobs:
       RUSTUP_TOOLCHAIN: "1.90.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Docs-only branch
-        if: github.ref_name == 'main' && hashFiles('Cargo.toml') == ''
-        run: echo "main carries docs/license/CI only; nothing to build."
       - name: Install MSRV toolchain
-        if: hashFiles('Cargo.toml') != ''
         run: rustup toolchain install 1.90.0 --profile minimal
       - name: Check
-        if: hashFiles('Cargo.toml') != ''
         run: cargo check --workspace --all-targets --locked
       - name: Test
-        if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked

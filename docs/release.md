@@ -8,8 +8,9 @@ GitHub attestation）+ GHCR 多架构镜像
 
 ## 发版步骤
 
-1. 日常开发在 `dev`；`main` 只放 README/LICENSE/CI 配置，
-   workflow 文件先经 PR 合入 `main`，再 merge 回 `dev`
+1. 日常开发在 `dev`；每次发版后 `dev` squash 晋升 `main`
+   （main 承载最新发布版代码），再 merge 回 `dev` 保持同步。
+   workflow 文件变更先经 PR 合入 `main`、再 merge 回 `dev`
    （tag 指向 dev 提交，workflow 必须存在于被打 tag 的提交里）。
 2. release-plz 在 dev push 后自动开/更新 release PR
    （版本号 + CHANGELOG）。维护者审阅后合并该 PR；
@@ -25,11 +26,12 @@ GitHub attestation）+ GHCR 多架构镜像
 5. 发版后核对：GitHub Release 资产齐全（各平台包、安装器、
    sha256.sum）、GHCR manifest 含 amd64/arm64、镜像可
    `docker run` 起服务且 HEALTHCHECK 转 healthy。
+6. 核对通过后开 dev→main PR squash 晋升，再 merge 回 `dev`。
 
 干跑（不发版）：`dist plan` 本地看产物清单；
 `docker.yml` 手动 dispatch 只 build 不 push；
-`release.yml` 的 PR 模式为 skip（main 无 Cargo.toml，
-PR plan 无意义），靠本地 `dist plan` + `dist generate --check` 验证。
+`release.yml` 的 PR 模式为 skip，靠本地 `dist plan` +
+`dist generate --check` 验证。
 
 ## 一次性配置：RELEASE_PLZ_TOKEN（必须）
 
