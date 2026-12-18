@@ -180,36 +180,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
         groups.len()
     );
 
-    let mut scores: HashMap<String, i64> = HashMap::new();
-    if config.probe.enabled {
-        let vantage = Vantage(config.probe.vantage.clone());
-        let urls: Vec<String> = groups
-            .iter()
-            .filter(|g| g.effective_status() != AdultStatus::Unknown)
-            .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        println!("probing {} sources from vantage {}", urls.len(), vantage.0);
-        let results = runtime.block_on(probe_all(
-            &client,
-            urls,
-            &vantage,
-            config.probe.concurrency.max(1),
-        ));
-        let ok = results.iter().filter(|r| r.ok).count();
-        println!("probe: {ok}/{} reachable", results.len());
-        for result in results {
-            if !result.ok {
-                eprintln!(
-                    "warning: probe {}: {}",
-                    result.api_url,
-                    result.error.as_deref().unwrap_or("unreachable")
-                );
-            }
-            scores.insert(result.api_url.clone(), result.score());
-        }
-    }
+    let scores = probe_scores(&config, &client, &runtime, &groups);
 
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     if !config.adult.enabled {
@@ -244,6 +215,46 @@ fn run_export(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn probe_scores(
+    config: &Config,
+    client: &PolicyClient,
+    runtime: &tokio::runtime::Runtime,
+    groups: &[tvs_mobile_core::SourceGroup],
+) -> HashMap<String, i64> {
+    let mut scores: HashMap<String, i64> = HashMap::new();
+    if !config.probe.enabled {
+        return scores;
+    }
+    let vantage = Vantage(config.probe.vantage.clone());
+    let urls: Vec<String> = groups
+        .iter()
+        .filter(|g| g.effective_status() != AdultStatus::Unknown)
+        .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    println!("probing {} sources from vantage {}", urls.len(), vantage.0);
+    let results = runtime.block_on(probe_all(
+        client,
+        urls,
+        &vantage,
+        config.probe.concurrency.max(1),
+    ));
+    let ok = results.iter().filter(|r| r.ok).count();
+    println!("probe: {ok}/{} reachable", results.len());
+    for result in results {
+        if !result.ok {
+            eprintln!(
+                "warning: probe {}: {}",
+                result.api_url,
+                result.error.as_deref().unwrap_or("unreachable")
+            );
+        }
+        scores.insert(result.api_url.clone(), result.score());
+    }
+    scores
 }
 
 /// Fetch a seed payload. `http(s)://` URLs go through the policy
@@ -289,7 +300,7 @@ mod tests {
     /// Live-network smoke test through the full policy client.
     /// Ignored by default; run with `cargo test -- --ignored`.
     /// Sandboxed DNS may return fake IPs and fail the resolver policy;
-    /// run on a normal network or point TVS_SMOKE_URL at a real seed.
+    /// run on a normal network or point `TVS_SMOKE_URL` at a real seed.
     #[test]
     #[ignore = "live network"]
     fn https_seed_fetch_smoke() {
