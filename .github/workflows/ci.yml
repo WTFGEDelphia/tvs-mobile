@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 # main carries docs/license/CI only; the Rust workspace lives on dev.
-# Build steps are gated on the branch, not on hashFiles, so a deleted
-# Cargo.toml on dev fails loudly instead of passing as docs-only.
+# Docs-only applies only when main itself has no Cargo.toml: a dev->main
+# PR checks out the merge result (which has one) and builds for real.
 jobs:
   pinned:
     name: Rust (pinned toolchain)
@@ -23,22 +23,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Docs-only branch
-        if: github.ref_name == 'main' || github.base_ref == 'main'
+        if: github.ref_name == 'main' && hashFiles('Cargo.toml') == ''
         run: echo "main carries docs/license/CI only; nothing to build."
+      - name: Workspace must exist on dev
+        if: github.ref_name == 'dev' && hashFiles('Cargo.toml') == ''
+        run: echo "Cargo.toml missing on dev" && exit 1
+      - name: Install pinned toolchain
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup toolchain install
       - name: Format check
-        if: github.ref_name != 'main' && github.base_ref != 'main'
+        if: hashFiles('Cargo.toml') != ''
         run: cargo fmt --all -- --check
       - name: Clippy
-        if: github.ref_name != 'main' && github.base_ref != 'main'
+        if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        if: github.ref_name != 'main' && github.base_ref != 'main'
+        if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
 
   msrv:
     name: Rust (MSRV 1.90)
     runs-on: ubuntu-latest
-    if: github.ref_name != 'main' && github.base_ref != 'main'
+    if: hashFiles('Cargo.toml') != ''
     env:
       RUSTUP_TOOLCHAIN: "1.90.0"
     steps:
