@@ -38,6 +38,8 @@ jobs:
           ref: dev
           fetch-depth: 0
           persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup toolchain install
       - name: Warn if RELEASE_PLZ_TOKEN is not configured
         if: env.HAS_RELEASE_TOKEN != 'true'
         run: |
