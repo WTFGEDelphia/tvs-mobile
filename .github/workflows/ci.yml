@@ -44,14 +44,19 @@ jobs:
   msrv:
     name: Rust (MSRV 1.90)
     runs-on: ubuntu-latest
-    if: hashFiles('Cargo.toml') != ''
     env:
       RUSTUP_TOOLCHAIN: "1.90.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Docs-only branch
+        if: github.ref_name == 'main' && hashFiles('Cargo.toml') == ''
+        run: echo "main carries docs/license/CI only; nothing to build."
       - name: Install MSRV toolchain
+        if: hashFiles('Cargo.toml') != ''
         run: rustup toolchain install 1.90.0 --profile minimal
       - name: Check
+        if: hashFiles('Cargo.toml') != ''
         run: cargo check --workspace --all-targets --locked
       - name: Test
+        if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
