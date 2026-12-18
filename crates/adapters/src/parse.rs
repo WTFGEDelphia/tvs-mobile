@@ -62,12 +62,31 @@ pub fn parse(format: Format, text: &str) -> Result<Vec<RawSource>, String> {
 /// # Errors
 /// Returns a message when the document does not match the format.
 pub fn parse_detailed(format: Format, text: &str) -> Result<(Vec<RawSource>, Vec<String>), String> {
-    match format {
-        Format::LibreTv => parse_libretv(text).map(|s| (s, Vec::new())),
-        Format::LunaTv => parse_lunatv(text).map(|s| (s, Vec::new())),
-        Format::TvBox => parse_tvbox(text),
-        Format::Plain => Ok((parse_plain(text), Vec::new())),
+    let (sources, mut notes) = match format {
+        Format::LibreTv => parse_libretv(text).map(|s| (s, Vec::new()))?,
+        Format::LunaTv => parse_lunatv(text).map(|s| (s, Vec::new()))?,
+        Format::TvBox => parse_tvbox(text)?,
+        Format::Plain => (parse_plain(text), Vec::new()),
+    };
+    if sources.is_empty() {
+        // A seed silently yielding nothing usually means a format
+        // drift upstream; surface it in the refresh log.
+        notes.push("parsed 0 sources".to_owned());
     }
+    Ok((sources, notes))
+}
+
+/// Upstream adult flag, spelled `isAdult` (`LibreTV`) or `is_adult`
+/// (`LunaTV` forks); accept both everywhere.
+fn explicit_adult(value: &Value) -> bool {
+    value
+        .get("isAdult")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || value
+            .get("is_adult")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
 }
 
 fn json_value(text: &str) -> Result<Value, String> {
@@ -105,11 +124,13 @@ fn parse_libretv(text: &str) -> Result<Vec<RawSource>, String> {
     Ok(sources
         .iter()
         .filter_map(|s| {
-            let mut source = raw(
-                s.get("name")?.as_str()?,
-                s.get("api")?.as_str()?,
-                s.get("isAdult").and_then(Value::as_bool).unwrap_or(false),
-            )?;
+            // Official LibreTV SourceList uses `url`; some forks use
+            // `api`. Accept both, `url` first.
+            let api = s
+                .get("url")
+                .and_then(Value::as_str)
+                .or_else(|| s.get("api").and_then(Value::as_str))?;
+            let mut source = raw(s.get("name")?.as_str()?, api, explicit_adult(s))?;
             source.detail_url = s
                 .get("detail")
                 .and_then(Value::as_str)
@@ -141,7 +162,11 @@ fn parse_lunatv(text: &str) -> Result<Vec<RawSource>, String> {
     Ok(api_site
         .values()
         .filter_map(|s| {
-            let mut source = raw(s.get("name")?.as_str()?, s.get("api")?.as_str()?, false)?;
+            let mut source = raw(
+                s.get("name")?.as_str()?,
+                s.get("api")?.as_str()?,
+                explicit_adult(s),
+            )?;
             source.detail_url = s
                 .get("detail")
                 .and_then(Value::as_str)
@@ -173,7 +198,7 @@ fn parse_tvbox(text: &str) -> Result<(Vec<RawSource>, Vec<String>), String> {
         if let (Some(name), Some(api)) = (
             site.get("name").and_then(Value::as_str),
             site.get("api").and_then(Value::as_str),
-        ) && let Some(mut source) = raw(name, api, false)
+        ) && let Some(mut source) = raw(name, api, explicit_adult(site))
         {
             source.site_type = site_type;
             out.push(source);
@@ -274,6 +299,38 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert!(!sources[0].explicit_adult);
         assert!(sources[1].explicit_adult);
+    }
+
+    #[test]
+    fn libretv_official_url_field_and_is_adult() {
+        let text = r#"{"sources":[
+            {"name":"甲","url":"https://a.invalid/api"},
+            {"name":"乙","url":"https://b.invalid/api","is_adult":true},
+            {"name":"丙","api":"https://c.invalid/api","isAdult":true}
+        ]}"#;
+        let sources = parse(Format::LibreTv, text).unwrap();
+        assert_eq!(sources.len(), 3);
+        assert!(!sources[0].explicit_adult);
+        assert!(sources[1].explicit_adult);
+        assert!(sources[2].explicit_adult);
+    }
+
+    #[test]
+    fn lunatv_is_adult_flag() {
+        let text = r#"{"api_site":{
+            "k1":{"name":"甲","api":"https://a.invalid/api"},
+            "k2":{"name":"乙","api":"https://b.invalid/api","is_adult":true}
+        }}"#;
+        let sources = parse(Format::LunaTv, text).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources.iter().filter(|s| s.explicit_adult).count(), 1);
+    }
+
+    #[test]
+    fn zero_sources_produce_a_note() {
+        let (sources, notes) = parse_detailed(Format::LibreTv, r#"{"sources":[]}"#).unwrap();
+        assert_eq!(sources.len(), 0);
+        assert!(notes.iter().any(|n| n.contains("parsed 0 sources")));
     }
 
     #[test]
