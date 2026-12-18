@@ -40,6 +40,18 @@ jobs:
       - name: Test
         if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
+      - name: aws-lc must not enter the tree
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          if cargo tree --locked -i aws-lc-rs 2>/dev/null; then
+            echo "aws-lc-rs found in dependency tree" && exit 1
+          fi
+          echo "aws-lc-rs absent"
+      - name: cargo-deny
+        if: hashFiles('Cargo.toml') != ''
+        uses: EmbarkStudios/cargo-deny-action@2739ab21c6af9681b483ae4fe5f3d56604407b2b # v2
+        with:
+          command: check bans licenses
 
   msrv:
     name: Rust (MSRV 1.90)
