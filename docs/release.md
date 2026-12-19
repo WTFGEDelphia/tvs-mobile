@@ -31,7 +31,7 @@ GitHub attestation）+ GHCR 多架构镜像
 ## 文档同步（每次发版必查）
 
 发版不只是打 tag。合并 release PR 前逐项核对，文档与新版本一致
-才合并（2026-12-19 fei 定版，此前 README 曾停在 v0.1.0 数版）：
+才合并（README 曾停在旧版本数版，靠此清单防漏）：
 
 - `README.md`：最新版指向、Quick start 的 docker 镜像 tag、
   功能/规则说明（分组、成人隔离、种子管理等行为变化）、
