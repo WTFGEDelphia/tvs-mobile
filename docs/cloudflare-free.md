@@ -30,8 +30,8 @@ Assets `_headers`、Actions schedule/secrets、attestation 验证。
    （强一致前提）。
 3. **API token**（给 Actions 写 KV）：My Profile → API Tokens →
    Create Token，权限 Workers KV Storage Edit。
-   （能否限定单 namespace 实施时必须实查并在此写明结论，
-   不得以「待实查」发布。）
+   已实查：该权限为账户级，不能限定单 namespace；
+   Account Resources 只选本账户即为最小权限。
 4. 记下 Account ID（Dashboard 右侧栏）。
 
 ## 2. 部署 Worker

@@ -1,6 +1,6 @@
 # 设计：Cloudflare 免费档部署（方案 A）
 
-状态：已审，待实施。分支 `cf-free`。
+状态：已实施（`deploy/cloudflare/`），待真实部署验证。
 目标：在**零月费**下提供与自托管 `serve` 等价的订阅服务——成人隔离、
 探活测速、token scope 鉴权全部保留。重活（拉种子、聚合、探活）放在
 GitHub Actions，Cloudflare 免费档只做存储与分发。
@@ -63,8 +63,8 @@ CPU 远低于 10ms，全部落在免费额度内。
   sha256 并 `gh attestation verify`（sha256 与资产同源，防护
   有限；attestation 为独立签名链）。模板 pin 版本，升级改一行；
   不现场编译，省分钟数。
-- 上传：CF API 写 KV，凭据为 scoped API token（Workers KV Storage Edit；能否限定单 namespace 待实查，
-  见 §5），存 Secrets。选 KV 不选 R2：R2 启用须绑
+- 上传：CF API 写 KV，凭据为 scoped API token（Workers KV Storage Edit；已实查：该权限为账户级，
+  不能限定单 namespace，Account Resources 只选本账户），存 Secrets。选 KV 不选 R2：R2 启用须绑
   支付方式且超额直接扣款，KV 免费档免绑卡；代价是最终一致
   （传播约 60 秒），6 小时刷新周期下无碍，成人档关闭删文档亦然。
 - 全种子失败时 export 返回非零，workflow 失败告警，KV 旧文档不动
@@ -75,9 +75,9 @@ CPU 远低于 10ms，全部落在免费额度内。
 
 ```
 docs/<client>-<scope>[-fast].<ext>   # 与 export 输出同名，12 份以内
-meta                                 # workflow 生成（export 不产）：
-                                     # {generated_at, groups, family,
-                                     #  adult, unknown, version,
+meta                                 # export 产出 meta.json 后上传：
+                                     # {schema, generated_at, groups,
+                                     #  family, adult, unknown, version,
                                      #  adult_enabled}
 ```
 
@@ -165,8 +165,9 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
 - Worker 日志含订阅 URL（token 在路径）：模板默认
   `observability.enabled = false` 关日志；部署者自行开启即自担
   token 进日志的风险，文档明示。
-- admin token 为 Worker Secret；KV API token 权限范围待实查（资料显示 KV Storage 可能为账户级、
-  不能限定单 namespace）；部署文档按实查结果写明最小权限。
+- admin token 为 Worker Secret；KV API token 已实查：Workers KV Storage Edit 为账户级权限，
+  不能限定单 namespace；最小权限 = 该权限 + Account Resources
+  只选本账户，部署文档已写明。
 - 成人隔离在 export 侧由类型系统保证，与自托管同一代码路径；
   成人档默认关，开启需改 Secret 配置（与 config 同语义）。
 
