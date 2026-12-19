@@ -11,20 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- admin UI redesign: theme auto/light/dark, stat cards, source search/filter, copy buttons
 - *(core)* family tier picks non_adult members, adult sibling still blocks group
 
 ### Fixed
 
 - *(server)* CSP nonce for admin page, relax seed delete guard with config fallback
+- *(server)* CSP nonce generation failure is a 500, not a static fallback
 - subtract reference guard, public_base_url validation, trust-declaration audit
 
 ### Other
 
 - changelog_include library crates, backfill 0.1.2/0.1.3 notes
-
-### Added
-
-- admin UI redesign: theme auto/light/dark, stat cards, source search/filter, copy buttons
 
 ## [0.1.3](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.2...v0.1.3) - 2026-12-18
 
