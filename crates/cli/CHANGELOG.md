@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - refresh log reports adult/mixed/unknown group counts
+- mixed seeds must not poison family sources, explicit mark wins
 
 ## [0.1.2](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.1...v0.1.2) - 2026-12-18
 
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - doc markdown for public_base_url example
+- parsers read url/is_adult fields, warn on zero sources
 
 ## [0.1.1](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.0...v0.1.1) - 2026-12-18
 
