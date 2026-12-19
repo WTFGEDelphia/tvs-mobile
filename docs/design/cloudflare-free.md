@@ -18,6 +18,11 @@ CPU 远低于 10ms，全部落在免费额度内。
 
 ## 2. 架构
 
+**前提条件**：需要一个托管在 Cloudflare 的自有域名。
+`*.workers.dev` 在中国大陆被 DNS 污染 + SNI 阻断（2026-12 实测），
+国内客户端拉不到订阅；Custom Domain 是必需步骤，不是可选项。
+（`*.pages.dev` 同样被墙，Pages 变体因此不做，见 §7.4。）
+
 ```
 ┌─ GitHub Actions（私有部署仓，cron 每 6 小时）─────────────┐
 │  secrets: TVS_CONFIG_TOML（种子配置）、CF KV API token        │
@@ -52,10 +57,12 @@ Actions workflow 模板与部署文档。Docker/二进制自托管形态不变�
   用后即弃；日志只打印聚合计数（export 现有输出），不打印种子 URL
   ——需核查 export 的 warning 是否带 URL，带则在模板里过滤或给 export
   加 `--quiet-seeds` 选项（见 §7 待决）。
-- 二进制来源：下载 GitHub Release 的 linux x86_64 资产并校验 sha256
-  （模板内 pin 版本，升级改一行）；不现场编译，省分钟数。
-- 上传：CF API 写 KV，凭据为 scoped API token（Workers KV Storage
-  Edit，仅限该 namespace），存 Secrets。选 KV 不选 R2：R2 启用须绑
+- 二进制来源：下载 GitHub Release 的 linux x86_64 资产，校验
+  sha256 并 `gh attestation verify`（sha256 与资产同源，防护
+  有限；attestation 为独立签名链）。模板 pin 版本，升级改一行；
+  不现场编译，省分钟数。
+- 上传：CF API 写 KV，凭据为 scoped API token（Workers KV Storage Edit；能否限定单 namespace 待实查，
+  见 §5），存 Secrets。选 KV 不选 R2：R2 启用须绑
   支付方式且超额直接扣款，KV 免费档免绑卡；代价是最终一致
   （传播约 60 秒），6 小时刷新周期下无碍，成人档关闭删文档亦然。
 - 全种子失败时 export 返回非零，workflow 失败告警，KV 旧文档不动
@@ -66,13 +73,19 @@ Actions workflow 模板与部署文档。Docker/二进制自托管形态不变�
 
 ```
 docs/<client>-<scope>[-fast].<ext>   # 与 export 输出同名，12 份以内
-meta.json                            # {generated_at, groups, family,
-                                     #  adult, unknown, version}
+meta                                 # workflow 生成（export 不产）：
+                                     # {generated_at, groups, family,
+                                     #  adult, unknown, version,
+                                     #  adult_enabled}
 ```
 
-成人档关闭时 export 不产 adult/all 文档，上传步骤须**删除** KV 中对应
-残留 key（复用 `stale_documents` 的清单语义，模板逐 key DELETE）。
-Worker 对不存在的文档返回 404，与 serve 成人关 404 一致。
+成人档关闭时 export 不产 adult/all 文档，清理方式：列出 KV `docs/`
+前缀全部 key，删除本轮 out 目录中不存在的（不在 YAML 里照抄
+`stale_documents` 清单，防与代码漂移）；删除失败 job 必须失败
+（不得静默留残留成人文档）。双保险：Worker 按 meta 的
+`adult_enabled` 拒绝 adult/all 请求（404），不依赖清理成功。
+上传非原子：一轮中途失败会新旧混用，每份文档自成一体，
+不影响成人隔离。
 
 ### 3.3 Worker 分发（CF 侧）
 
@@ -82,34 +95,46 @@ Worker 对不存在的文档返回 404，与 serve 成人关 404 一致。
 - `GET /s/<token>/sub/<client>/<scope>[-fast].<ext>`：
   先验 token（D1 按 SHA-256 哈希查，scope 精确匹配，family token
   取不了 adult/all），无效一律 401；再取 KV 文档，缺失 404；
-  ETag 用文档内容哈希（meta 中随附），支持 If-None-Match 304。
-- 不记录请求日志中的 token：Workers Logs 默认可能记录 URL，
-  部署文档须要求关闭或确认日志保留策略（见 §5）。
+  ETag 用文档内容哈希，存每个文档 key 自己的 KV metadata，
+  `getWithMetadata` 一次读出——不得放 meta（两 key 最终一致下
+  可能版本错位，304 判断出错）。支持 If-None-Match 304。
+- Workers Logs **默认开启**且 invocation log 含完整 request.url
+  （token 在路径里，URL 脱敏仅启发式；无「最短保留」选项）。
+  wrangler.toml 模板直接写 `observability.enabled = false`，
+  不靠文档提醒（见 §5）。
 - CPU：一次 D1 查询 + 一次 KV 读取，远低于 10ms。
 
 ### 3.4 Token 管理与管理面（简化版）
 
 - D1 表结构对齐 store 的 tokens（id、hash、scope、label、created_at、
-  last_used_at、revoked）。签发时一次性返回明文与订阅 URL 列表，
-  列表只给掩码，吊销即删行——语义与 serve 一致。`last_used_at`
+  last_used_at、revoked_at）。签发时一次性返回明文与订阅 URL 列表，
+  列表只给掩码，吊销为软吊销（置 revoked_at）——与 serve 一致。`last_used_at`
   照 serve 做 60 秒节流，避免每次拉取都写 D1 吃写额度。
 - 管理 API：`/api/v1/tokens`（GET/POST/DELETE）+ `/api/v1/status`，
   鉴权用 `TVS_ADMIN_TOKEN` Worker Secret，Bearer 头；不做 cookie
   session（免费档管理面低频使用，Bearer 足够，省 CSRF 面）。
-  登录限速靠 CF 免费 WAF rate limiting 规则（部署文档给出配置），
-  或 Worker 内简单计数（D1 表，5 次/60 秒/IP，对齐 serve）。
+  登录限速用 Workers Rate Limiting binding（period=60，按节点
+  近似计数，5 次/60 秒/IP 对齐 serve）；WAF 免费档只有 1 条规则
+  且周期/封禁固定 10 秒、表达式仅 Path，不够用。
 - 管理页：复用现有 admin.html 的 token/状态部分做静态页
-  （Workers Static Assets，CSP nonce 头对齐 serve 管理页；
-  admin token 只存 sessionStorage，关页即失效），种子管理与
+  （Workers Static Assets；静态资源不经 Worker，CSP nonce 做不到，
+  改无内联脚本 + 固定 hash 的 CSP；admin token 只存
+  sessionStorage，关页即失效），种子管理与
   override 页**不提供**：
   种子改 Actions Secret，override 暂不支持（见 §6 取舍）。
   主题三档等 UI 特性保留。
 
-### 3.5 探活观测点
+### 3.5 探活观测点与 dead 剔除（重要）
 
-runner 在 GitHub 机房（美/欧），`vantage = "github"`。测速分档反映
-runner→源站速度，与自托管 oci/本地口径不同，文档须明示：-fast 子集
-是「对 runner 快」，家庭宽带实际体验可能不同。这是免费档的主要妥协。
+runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测速
+分档：`render_filtered` 对**所有**文档剔除探活判定 dead 的源
+（rank ≤ -500,000），含 family 主订阅。国内源站拒绝境外 IP 或超时
+即被判 dead，从主订阅消失——家庭档会缩水甚至误删可用源。
+
+定版：CF 形态**默认关闭探活**（config 模板 `probe.enabled=false`，
+不出 -fast 文档）；或实现 export 开关 `--probe-no-drop`（只测速
+分档、不剔除 dead）后再允许开启。二选一由维护者拍板，默认前者。
+文档须明示此取舍，不得只写「-fast 口径不同」。
 
 ## 4. 免费额度核算（个人规模）
 
@@ -128,12 +153,13 @@ runner→源站速度，与自托管 oci/本地口径不同，文档须明示：
 
 - 种子清单只存在于 Actions Secrets 与 runner 临时文件；私有仓日志
   不公开。KV namespace 不公开，只经 Worker 读取。
-- token 只存哈希、scope 精确、吊销即时（D1 强一致，无 KV 的
-  最终一致窗口——故选 D1 不选 KV）。
-- Worker 日志可能含订阅 URL（token 在路径）：部署文档要求关闭
-  Workers Logs 或设最短保留；与自托管 Caddy `log_skip /s/*` 同理，
-  CF 侧日志不可完全消除，文档明示此残余风险。
-- admin token 为 Worker Secret；KV API token 最小权限（单 namespace）。
+- token 只存哈希、scope 精确、吊销即时（D1 在不启用读副本/Sessions API 时强一致，无 KV 的
+  最终一致窗口——故选 D1 不选 KV；模板不得启用 Sessions）。
+- Worker 日志含订阅 URL（token 在路径）：模板默认
+  `observability.enabled = false` 关日志；部署者自行开启即自担
+  token 进日志的风险，文档明示。
+- admin token 为 Worker Secret；KV API token 权限范围待实查（资料显示 KV Storage 可能为账户级、
+  不能限定单 namespace）；部署文档按实查结果写明最小权限。
 - 成人隔离在 export 侧由类型系统保证，与自托管同一代码路径；
   成人档默认关，开启需改 Secret 配置（与 config 同语义）。
 
@@ -147,21 +173,23 @@ runner→源站速度，与自托管 oci/本地口径不同，文档须明示：
 - 依赖 GitHub + Cloudflare 两家免费政策；任一收紧都可能失效，
   自托管形态不受影响。
 
-## 7. 待决问题（请维护者拍板）
+## 7. 决策记录
 
 1. ~~export 日志是否含种子 URL~~ 已实查：会漏（种子拉取错误带
    完整 URL、探活警告打印 api_url 全址，且不在 Secrets 内不会被
    掩码）。**定版：日志脱敏为必需项**——export 加 `--quiet-seeds`
-   （错误只报种子名与错误类别，不报 URL），模板默认开启。
-2. 管理页范围：只做 token+状态，还是连源计数/探活摘要一起
-   （meta.json 扩展字段即可，成本低）。
-3. 二进制获取：模板下载 Release 资产（pin 版本+sha256）vs
-   `cargo install` 现场编译（慢、耗分钟数）。倾向前者。
-4. 是否同时提供「公开仓 + family-only 静态 Pages」极简变体
-   （无 token、成人档强制关）作为入门选项，还是只做方案 A 全量。
-5. Worker 语言：TypeScript（生态/文档最好）vs Rust workers-rs
-   （与项目同语言但多一层构建）。Worker 逻辑简单，倾向 TS，
-   仓库内 `deploy/cloudflare/worker/` 独立目录，不进 workspace。
+   覆盖三处输出（种子拉取警告、aggregate error/note、探活警告），
+   错误只报种子名与错误类别；模板默认开启并加 `::add-mask::`
+   对种子 URL 兜底掩码。
+2. 管理页范围：**已定** token + 状态 + 计数摘要（meta 扩展字段）。
+3. 二进制获取：**已定**下载 Release 资产（pin 版本 + sha256 +
+   attestation，见 §3.1）。
+4. Pages 极简变体：**已定不做**（pages.dev 被墙 + 公开仓违背
+   种子私用）。
+5. Worker 语言：**已定 TypeScript**，仓库内
+   `deploy/cloudflare/worker/` 独立目录，不进 workspace。
+6. 探活策略（§3.5）：默认关 vs 实现 `--probe-no-drop` 后开启，
+   待维护者拍板。
 
 ## 8. 实施计划（审核通过后）
 
