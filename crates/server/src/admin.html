@@ -4,45 +4,150 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tvs-mobile 管理</title>
+<script>
+// Apply the saved theme before first paint to avoid a flash.
+try {
+  const t = localStorage.getItem("tvs_theme");
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+} catch (e) { /* storage unavailable: follow system */ }
+</script>
 <style>
-body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:960px;padding:0 1rem;color:#222}
-table{border-collapse:collapse;width:100%;font-size:.9em}
-td,th{border:1px solid #ccc;padding:.35rem .5rem;text-align:left;word-break:break-all}
-button{cursor:pointer;padding:.4rem .9rem}
-input,select{padding:.4rem}
-section{margin:2rem 0}
-.muted{color:#666}.err{color:#b00}
-code{background:#f2f2f2;padding:.1rem .3rem}
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --surface2:#eef0f3; --text:#1a1d21;
+  --muted:#5b6470; --border:#d9dde3; --accent:#2563eb; --on-accent:#ffffff;
+  --focus:#2563eb; --err:#b91c1c;
+  --fam:#15803d; --adu:#b91c1c; --mix:#b45309; --unk:#5b6470;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#121417; --surface:#1b1e23; --surface2:#24282f; --text:#e8eaed;
+    --muted:#9aa3ae; --border:#33383f; --accent:#3b82f6; --on-accent:#ffffff;
+    --focus:#60a5fa; --err:#f87171;
+    --fam:#4ade80; --adu:#f87171; --mix:#fbbf24; --unk:#9aa3ae;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#121417; --surface:#1b1e23; --surface2:#24282f; --text:#e8eaed;
+  --muted:#9aa3ae; --border:#33383f; --accent:#3b82f6; --on-accent:#ffffff;
+  --focus:#60a5fa; --err:#f87171;
+  --fam:#4ade80; --adu:#f87171; --mix:#fbbf24; --unk:#9aa3ae;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  margin:0;background:var(--bg);color:var(--text);line-height:1.5}
+.wrap{max-width:960px;margin:0 auto;padding:1rem}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;flex-wrap:wrap}
+h1{font-size:1.25rem;margin:0}
+h2{font-size:1rem;margin:0 0 .75rem}
+.sub{color:var(--muted);font-size:.82rem;margin-top:.15rem}
+section{background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:1rem;margin:1rem 0}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+button{cursor:pointer;border:1px solid var(--border);background:var(--surface);
+  color:var(--text);border-radius:8px;padding:.45rem .9rem;font-size:.9rem}
+button.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
+button.danger{color:var(--err)}
+button:hover{border-color:var(--muted)}
+input,select{border:1px solid var(--border);background:var(--bg);color:var(--text);
+  border-radius:8px;padding:.45rem .6rem;font-size:.9rem;max-width:100%}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
+  outline:2px solid var(--focus);outline-offset:2px}
+a{color:var(--accent)}
+.muted{color:var(--muted)} .err{color:var(--err)}
+code{background:var(--surface2);padding:.1rem .3rem;border-radius:4px;word-break:break-all}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:.6rem;margin:.25rem 0}
+.card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.7rem .8rem}
+.card .n{font-size:1.45rem;font-weight:700;line-height:1.2}
+.card .l{font-size:.78rem;color:var(--muted)}
+.dot{display:inline-block;width:.55rem;height:.55rem;border-radius:50%;margin-right:.4rem}
+.dot.fam{background:var(--fam)} .dot.adu{background:var(--adu)}
+.dot.mix{background:var(--mix)} .dot.unk{background:var(--unk)}
+table{border-collapse:collapse;width:100%;font-size:.88rem;margin-top:.6rem}
+th{text-align:left;color:var(--muted);font-weight:500;padding:.4rem .5rem;
+  border-bottom:1px solid var(--border)}
+td{padding:.45rem .5rem;border-bottom:1px solid var(--border);vertical-align:top}
+.url{color:var(--muted);font-size:.8rem;word-break:break-all}
+.badge{display:inline-block;padding:.05rem .55rem;border-radius:999px;font-size:.78rem;
+  border:1px solid var(--border);white-space:nowrap}
+.badge.fam{color:var(--fam)} .badge.adu{color:var(--adu)}
+.badge.mix{color:var(--mix)} .badge.unk{color:var(--unk)}
+.chip{border-radius:999px;padding:.25rem .8rem;font-size:.82rem}
+.chip.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.issued{border:1px dashed var(--accent);border-radius:10px;padding:.8rem;margin-top:.8rem}
+.issued .url-line{font-size:.82rem;word-break:break-all;margin:.3rem 0}
+.note{font-size:.82rem;color:var(--muted);margin-top:.6rem}
+.theme-switch{display:flex;border:1px solid var(--border);border-radius:999px;overflow:hidden}
+.theme-switch button{border:0;border-radius:0;padding:.35rem .7rem;font-size:.82rem;background:var(--surface)}
+.theme-switch button.on{background:var(--accent);color:var(--on-accent)}
+@media (max-width:560px){
+  .wrap{padding:.6rem}
+  td.api-col,th.api-col{display:none}
+  .card .n{font-size:1.2rem}
+  input[size]{width:100%}
+}
+@media (prefers-reduced-motion:reduce){
+  *{transition:none!important;animation:none!important}
+}
 </style>
 </head>
 <body>
-<h1>tvs-mobile 管理</h1>
+<div class="wrap">
+<div class="top">
+  <div>
+    <h1>tvs-mobile 管理</h1>
+    <div class="sub" id="status-line">未登录</div>
+  </div>
+  <div class="row">
+    <div class="theme-switch" role="group" aria-label="主题">
+      <button data-theme-set="auto">自动</button><button data-theme-set="light">浅色</button><button data-theme-set="dark">深色</button>
+    </div>
+    <button id="logout-btn" hidden>退出登录</button>
+  </div>
+</div>
 
 <section id="login-box">
   <h2>登录</h2>
-  <input id="admin-token" type="password" placeholder="管理员 token" size="48">
-  <button id="login-btn">登录</button>
+  <div class="row">
+    <input id="admin-token" type="password" placeholder="管理员 token" size="48" autocomplete="current-password">
+    <button id="login-btn" class="primary">登录</button>
+  </div>
   <p class="err" id="login-err"></p>
 </section>
 
 <div id="app" hidden>
 <section>
   <h2>状态</h2>
+  <div class="cards">
+    <div class="card"><div class="n" id="c-groups">-</div><div class="l">总组数</div></div>
+    <div class="card"><div class="n"><span class="dot fam"></span><span id="c-family">-</span></div><div class="l">family 家庭档</div></div>
+    <div class="card"><div class="n"><span class="dot adu"></span><span id="c-adult">-</span></div><div class="l">adult 成人档</div></div>
+    <div class="card"><div class="n"><span class="dot mix"></span><span id="c-mixed">-</span></div><div class="l">mixed 混合</div></div>
+    <div class="card"><div class="n"><span class="dot unk"></span><span id="c-unknown">-</span></div><div class="l">unknown 待审</div></div>
+    <div class="card"><div class="n" id="c-probe">-</div><div class="l">family 探活可达</div></div>
+  </div>
   <p id="status" class="muted">加载中…</p>
-  <button id="refresh-btn">立即刷新</button>
-  <span id="refresh-msg" class="muted"></span>
+  <div class="row">
+    <button id="refresh-btn" class="primary">立即刷新</button>
+    <span id="refresh-msg" class="muted"></span>
+  </div>
 </section>
 
 <section>
   <h2>订阅 token</h2>
   <p class="muted">token 按 scope 分档，签发时完整订阅 URL 只显示一次，离开页面不可再见（库里只有哈希）。</p>
-  <label>公开面地址 <input id="public-base" size="36"></label>
-  <select id="token-scope">
-    <option value="family">family</option>
-    <option value="adult">adult</option>
-    <option value="all">all</option>
-  </select>
-  <button id="issue-btn">签发 token</button>
+  <div class="row">
+    <label>公开面地址 <input id="public-base" size="36"></label>
+    <select id="token-scope" aria-label="scope">
+      <option value="family">family</option>
+      <option value="adult">adult</option>
+      <option value="all">all</option>
+    </select>
+    <button id="issue-btn" class="primary">签发 token</button>
+    <span id="issue-err" class="err"></span>
+  </div>
   <div id="issued"></div>
   <table><thead><tr><th>id</th><th>scope</th><th>掩码</th><th>创建</th><th>最近使用</th><th>状态</th><th></th></tr></thead>
   <tbody id="tokens"></tbody></table>
@@ -51,34 +156,45 @@ code{background:#f2f2f2;padding:.1rem .3rem}
 <section>
   <h2>种子源列表</h2>
   <p class="muted">config 种子改配置文件；管理面添加的（db）同名覆盖 config。添加/删除后点「立即刷新」生效。</p>
-  <table><thead><tr><th>名称</th><th>URL</th><th>格式</th><th>分档</th><th>subtract</th><th>来源</th><th></th></tr></thead>
+  <table><thead><tr><th>名称</th><th class="api-col">URL</th><th>格式</th><th>分档</th><th>subtract</th><th>来源</th><th></th></tr></thead>
   <tbody id="seeds"></tbody></table>
-  <p>
+  <div class="row" style="margin-top:.8rem">
     <input id="seed-name" placeholder="名称" size="18">
     <input id="seed-url" placeholder="https://…/sources.json" size="44">
-    <select id="seed-format">
+    <select id="seed-format" aria-label="格式">
       <option value="lunatv">lunatv</option>
       <option value="libretv">libretv</option>
       <option value="tvbox">tvbox</option>
       <option value="plain">plain</option>
     </select>
-    <select id="seed-tier">
+    <select id="seed-tier" aria-label="分档">
       <option value="unknown">unknown</option>
       <option value="non_adult">non_adult</option>
       <option value="mixed">mixed</option>
       <option value="adult">adult</option>
     </select>
-    <select id="seed-subtract"><option value="">subtract: 无</option></select>
-    <button id="seed-add-btn">添加种子</button>
-    <span id="seed-msg" class="err"></span>
-  </p>
+    <select id="seed-subtract" aria-label="subtract"><option value="">subtract: 无</option></select>
+    <button id="seed-add-btn" class="primary">添加种子</button>
+  </div>
+  <p class="err" id="seed-msg"></p>
+  <p class="note">non_adult 是信任声明：标为 non_adult 的种子，其源会被确认进家庭档（有显式成人标记的除外）。不确定的种子请用 unknown / mixed。</p>
 </section>
 
 <section>
   <h2>源列表</h2>
-  <table><thead><tr><th>名称</th><th>API</th><th>成人态</th><th>探活</th><th>override</th></tr></thead>
+  <div class="row">
+    <input id="source-search" placeholder="搜索名称 / API…" size="24" aria-label="搜索源">
+    <button class="chip on" data-filter="">全部</button>
+    <button class="chip" data-filter="non_adult">family</button>
+    <button class="chip" data-filter="adult">adult</button>
+    <button class="chip" data-filter="mixed">mixed</button>
+    <button class="chip" data-filter="unknown">unknown</button>
+    <span id="source-count" class="muted"></span>
+  </div>
+  <table><thead><tr><th>名称</th><th class="api-col">API</th><th>成人态</th><th>探活</th><th>override</th></tr></thead>
   <tbody id="sources"></tbody></table>
 </section>
+</div>
 </div>
 
 <script>
@@ -86,6 +202,22 @@ code{background:#f2f2f2;padding:.1rem .3rem}
 let csrf = sessionStorage.getItem("tvs_csrf") || "";
 const $ = id => document.getElementById(id);
 $("public-base").value = location.origin;
+
+// Theme: auto follows the system; light/dark pin via data-theme.
+function applyTheme(mode) {
+  if (mode === "light" || mode === "dark") {
+    document.documentElement.dataset.theme = mode;
+  } else {
+    delete document.documentElement.dataset.theme;
+    mode = "auto";
+  }
+  try { localStorage.setItem("tvs_theme", mode); } catch (e) { /* ignore */ }
+  document.querySelectorAll("[data-theme-set]").forEach(btn =>
+    btn.classList.toggle("on", btn.dataset.themeSet === mode));
+}
+document.querySelectorAll("[data-theme-set]").forEach(btn =>
+  btn.onclick = () => applyTheme(btn.dataset.themeSet));
+applyTheme(document.documentElement.dataset.theme || "auto");
 
 async function api(path, options = {}) {
   const headers = Object.assign({"content-type": "application/json"}, options.headers || {});
@@ -99,37 +231,95 @@ async function api(path, options = {}) {
 }
 
 function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  return String(s ?? "").replace(/[&<>\"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 function fmtTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "-"; }
+
+const STATUS_LABEL = {non_adult: ["family", "fam"], adult: ["adult", "adu"],
+  mixed: ["mixed", "mix"], unknown: ["unknown", "unk"]};
+function statusBadge(status) {
+  const [label, cls] = STATUS_LABEL[status] || [status || "?", "unk"];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+function probeBadge(probe) {
+  if (!probe) return `<span class="badge unk">未测</span>`;
+  if (probe.ok) return `<span class="badge fam">${esc(probe.tier || "ok")} · ${probe.latency_ms ?? "-"}ms</span>`;
+  return `<span class="badge adu">失败 · ${esc(probe.liveness || probe.error || "不可达")}</span>`;
+}
+
+let allSources = [];
+let sourceFilter = "";
+function renderSources() {
+  const q = $("source-search").value.trim().toLowerCase();
+  const rows = allSources.filter(s =>
+    (!sourceFilter || s.status === sourceFilter) &&
+    (!q || (s.name || "").toLowerCase().includes(q) ||
+           (s.api_url || "").toLowerCase().includes(q)));
+  $("source-count").textContent = `${rows.length} / ${allSources.length} 条`;
+  $("sources").innerHTML = rows.map(s => {
+    const opts = ["", "non_adult", "mixed", "adult", "unknown"].map(v =>
+      `<option value="${v}" ${v === (s.override || "") ? "selected" : ""}>${v || "（无）"}</option>`).join("");
+    return `<tr><td>${esc(s.name)}</td><td class="api-col url">${esc(s.api_url)}</td>` +
+      `<td>${statusBadge(s.status)}</td><td>${probeBadge(s.probe)}</td>` +
+      `<td><select data-override="${esc(s.api_url)}" aria-label="override ${esc(s.name)}">${opts}</select></td></tr>`;
+  }).join("");
+  document.querySelectorAll("[data-override]").forEach(sel => sel.onchange = async () => {
+    try {
+      await api("/api/v1/overrides", {method: "PUT",
+        body: JSON.stringify({api_url: sel.dataset.override, status: sel.value || null})});
+      loadAll();
+    } catch (e) { alert(e.message); loadAll(); }
+  });
+}
+$("source-search").oninput = renderSources;
+document.querySelectorAll("[data-filter]").forEach(btn => btn.onclick = () => {
+  sourceFilter = btn.dataset.filter;
+  document.querySelectorAll("[data-filter]").forEach(b =>
+    b.classList.toggle("on", b === btn));
+  renderSources();
+});
 
 async function loadAll() {
   const st = await api("/api/v1/status");
   if (st.public_base_url) $("public-base").value = st.public_base_url;
+  $("c-groups").textContent = st.groups ?? "-";
+  $("c-family").textContent = st.family ?? "-";
+  $("c-adult").textContent = st.adult ?? "-";
+  $("c-mixed").textContent = st.mixed ?? "-";
+  $("c-unknown").textContent = st.unknown ?? "-";
+  $("status-line").textContent =
+    `快照 ${fmtTime(st.snapshot_at)} · 观测点 ${st.vantage ?? "-"}` +
+    (st.refreshing ? " · 刷新中…" : "");
   $("status").textContent =
-    `组 ${st.groups}（family ${st.family} / adult ${st.adult} / mixed ${st.mixed} / unknown ${st.unknown}）` +
-    `，快照 ${fmtTime(st.snapshot_at)}，观测点 ${st.vantage}` +
-    (st.refreshing ? "，刷新中…" : "") +
+    `上次刷新 ${fmtTime(st.last_refresh_at)}` +
     (st.last_error ? `，最近错误：${st.last_error}` : "");
   const tokens = await api("/api/v1/subscriptions/tokens");
   $("tokens").innerHTML = tokens.tokens.map(t =>
-    `<tr><td>${t.id}</td><td>${esc(t.scope)}</td><td><code>${esc(t.masked)}</code></td>` +
+    `<tr><td>${t.id}</td><td>${statusBadge(t.scope === "family" ? "non_adult" : t.scope)}</td>` +
+    `<td><code>${esc(t.masked)}</code></td>` +
     `<td>${fmtTime(t.created_at)}</td><td>${fmtTime(t.last_used_at)}</td>` +
     `<td>${t.revoked_at ? "已吊销" : "有效"}</td>` +
-    `<td>${t.revoked_at ? "" : `<button data-revoke="${t.id}">吊销</button>`}</td></tr>`).join("");
+    `<td>${t.revoked_at ? "" : `<button class="danger" data-revoke="${t.id}">吊销</button>`}</td></tr>`).join("");
   document.querySelectorAll("[data-revoke]").forEach(btn => btn.onclick = async () => {
-    await api(`/api/v1/subscriptions/tokens/${btn.dataset.revoke}`, {method: "DELETE"});
-    loadAll();
+    if (!confirm("吊销这个 token？已发出的订阅链接将立即失效。")) return;
+    try {
+      await api(`/api/v1/subscriptions/tokens/${btn.dataset.revoke}`, {method: "DELETE"});
+      loadAll();
+    } catch (e) { alert(e.message); }
   });
   const seedList = await api("/api/v1/seeds");
   $("seeds").innerHTML = seedList.seeds.map(s =>
-    `<tr><td>${esc(s.name)}</td><td><code>${esc(s.url)}</code></td>` +
+    `<tr><td>${esc(s.name)}</td><td class="api-col url">${esc(s.url)}</td>` +
     `<td>${esc(s.format)}</td><td>${esc(s.tier)}</td><td>${esc(s.subtract || "-")}</td>` +
     `<td>${esc(s.source)}${s.enabled ? "" : "（停用）"}</td>` +
-    `<td>${s.source === "db" ? `<button data-seed-del="${esc(s.name)}">删除</button>` : ""}</td></tr>`).join("");
+    `<td>${s.source === "db" ? `<button class="danger" data-seed-del="${esc(s.name)}">删除</button>` : ""}</td></tr>`).join("");
   document.querySelectorAll("[data-seed-del]").forEach(btn => btn.onclick = async () => {
-    await api(`/api/v1/seeds/${encodeURIComponent(btn.dataset.seedDel)}`, {method: "DELETE"});
-    loadAll();
+    if (!confirm(`删除种子「${btn.dataset.seedDel}」？下次刷新后其源将消失。`)) return;
+    try {
+      await api(`/api/v1/seeds/${encodeURIComponent(btn.dataset.seedDel)}`, {method: "DELETE"});
+      $("seed-msg").textContent = "";
+      loadAll();
+    } catch (e) { $("seed-msg").textContent = e.message; }
   });
   const subSel = $("seed-subtract");
   const current = subSel.value;
@@ -137,19 +327,17 @@ async function loadAll() {
     `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("");
   subSel.value = current;
   const src = await api("/api/v1/sources");
-  $("sources").innerHTML = src.sources.map(s => {
-    const probe = s.probe ? (s.probe.ok ? `ok ${s.probe.latency_ms ?? "-"}ms ${esc(s.probe.tier)}` : `失败 ${esc(s.probe.liveness)}`) : "未测";
-    const opts = ["", "non_adult", "mixed", "adult", "unknown"].map(v =>
-      `<option value="${v}" ${v === (s.override || "") ? "selected" : ""}>${v || "（无）"}</option>`).join("");
-    return `<tr><td>${esc(s.name)}</td><td><code>${esc(s.api_url)}</code></td>` +
-      `<td>${esc(s.status)}</td><td>${probe}</td>` +
-      `<td><select data-override="${esc(s.api_url)}">${opts}</select></td></tr>`;
-  }).join("");
-  document.querySelectorAll("[data-override]").forEach(sel => sel.onchange = async () => {
-    await api("/api/v1/overrides", {method: "PUT",
-      body: JSON.stringify({api_url: sel.dataset.override, status: sel.value || null})});
-    loadAll();
-  });
+  allSources = src.sources || [];
+  renderSources();
+  const famProbed = allSources.filter(s => s.status === "non_adult" && s.probe);
+  const famOk = famProbed.filter(s => s.probe.ok).length;
+  $("c-probe").textContent = famProbed.length ? `${famOk}/${famProbed.length}` : "-";
+}
+
+function showApp() {
+  $("login-box").hidden = true;
+  $("app").hidden = false;
+  $("logout-btn").hidden = false;
 }
 
 $("login-btn").onclick = async () => {
@@ -158,10 +346,18 @@ $("login-btn").onclick = async () => {
       body: JSON.stringify({token: $("admin-token").value})});
     csrf = res.csrf_token;
     sessionStorage.setItem("tvs_csrf", csrf);
-    $("login-box").hidden = true;
-    $("app").hidden = false;
+    $("login-err").textContent = "";
+    showApp();
     loadAll();
   } catch (e) { $("login-err").textContent = e.message; }
+};
+$("admin-token").onkeydown = e => { if (e.key === "Enter") $("login-btn").click(); };
+
+$("logout-btn").onclick = async () => {
+  try { await api("/api/v1/logout", {method: "POST", body: "{}"}); } catch (e) { /* still clear locally */ }
+  csrf = "";
+  sessionStorage.removeItem("tvs_csrf");
+  location.reload();
 };
 
 $("seed-add-btn").onclick = async () => {
@@ -171,6 +367,8 @@ $("seed-add-btn").onclick = async () => {
       format: $("seed-format").value, tier: $("seed-tier").value,
       subtract: $("seed-subtract").value || null})});
     $("seed-msg").textContent = "";
+    $("seed-name").value = "";
+    $("seed-url").value = "";
     loadAll();
   } catch (e) { $("seed-msg").textContent = e.message; }
 };
@@ -182,28 +380,49 @@ $("refresh-btn").onclick = async () => {
   } catch (e) { $("refresh-msg").textContent = e.message; }
 };
 
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = "已复制";
+  } catch (e) {
+    // Clipboard unavailable (non-secure context): select for manual copy.
+    const range = document.createRange();
+    range.selectNodeContents(btn.closest(".issued").querySelector(".url-line"));
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    btn.textContent = "已选中，手动复制";
+  }
+  setTimeout(() => { btn.textContent = btn.dataset.label; }, 2000);
+}
+
 $("issue-btn").onclick = async () => {
   const scope = $("token-scope").value;
-  const res = await api("/api/v1/subscriptions/tokens", {method: "POST",
-    body: JSON.stringify({scope})});
+  let res;
+  try {
+    res = await api("/api/v1/subscriptions/tokens", {method: "POST",
+      body: JSON.stringify({scope})});
+    $("issue-err").textContent = "";
+  } catch (e) { $("issue-err").textContent = e.message; return; }
   const base = $("public-base").value.replace(/\/$/, "");
   const rows = Object.entries(res.urls).map(([client, path]) => {
     const url = base + path;
     const yingxia = client === "tvbox"
       ? ` <a href="yingxia://import?url=${encodeURIComponent(url)}&name=${encodeURIComponent("tvs-mobile-" + scope)}">映匣导入</a>`
       : "";
-    return `<tr><td>${esc(client)}</td><td><code>${esc(url)}</code>${yingxia}</td></tr>`;
+    return `<div class="url-line"><strong>${esc(client)}</strong> <code>${esc(url)}</code> ` +
+      `<button data-copy="${esc(url)}" data-label="复制">复制</button>${yingxia}</div>`;
   }).join("");
   $("issued").innerHTML =
-    `<p>新 token（${esc(scope)}，只显示这一次）：<code>${esc(res.token)}</code></p>` +
-    `<table>${rows}</table>`;
+    `<div class="issued"><p>新 token（${esc(scope)}，只显示这一次）：<code>${esc(res.token)}</code></p>${rows}</div>`;
+  document.querySelectorAll("[data-copy]").forEach(btn =>
+    btn.onclick = () => copyText(btn.dataset.copy, btn));
   loadAll();
 };
 
 if (csrf) {
   api("/api/v1/status").then(() => {
-    $("login-box").hidden = true;
-    $("app").hidden = false;
+    showApp();
     loadAll();
   }).catch(() => { csrf = ""; sessionStorage.removeItem("tvs_csrf"); });
 }
