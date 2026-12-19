@@ -114,6 +114,12 @@ tvs-mobile（tv-mobile-source）是自托管的影视源聚合服务：拉取部
 squash 晋升到 `main`。快速上手见上文 Quick start，部署细节见
 [docs/serve.md](docs/serve.md)。
 
+## Cloudflare free tier
+
+A zero-cost deployment form (GitHub Actions computes, Cloudflare
+Workers/KV/D1 free tier distributes) lives in `deploy/cloudflare/`;
+see [docs/cloudflare-free.md](docs/cloudflare-free.md).
+
 ## Acknowledgements
 
 tvs-mobile ships with zero default seeds; deployers supply their own.

@@ -19,6 +19,27 @@ use tvs_mobile_probe::{Liveness, PolicyClient, ProbeResult, SpeedTier, Vantage};
 use tvs_mobile_server::{AppState, RuntimeData, ServerSettings, apply_overrides};
 use tvs_mobile_store::{SeedRecord, SeedSource, Store, merge_seeds};
 
+/// Deploy-template / meta schema version: the single version number
+/// shared by the Cloudflare free-tier template. `export` writes it
+/// into `meta.json` as `schema`; the Worker template hard-codes the
+/// same value and fails closed on mismatch. Bump on incompatible
+/// template/meta changes, in lockstep with `deploy/cloudflare/`.
+pub const DEPLOY_TEMPLATE_VERSION: u32 = 1;
+
+/// Redact URLs from a log line (`--quiet-seeds`): seed and source
+/// URLs must not land in CI logs. Replaces every whitespace-delimited
+/// token containing `://` with `<url>`.
+fn redact_urls(line: &str) -> String {
+    line.split_whitespace()
+        .map(|tok| if tok.contains("://") { "<url>" } else { tok })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn maybe_redact(quiet: bool, line: String) -> String {
+    if quiet { redact_urls(&line) } else { line }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct Config {
     #[serde(default)]
@@ -184,7 +205,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: tvs-mobile [--version | healthcheck [--addr <host:port> | --config <file>] | once|export --config <file> --out <dir> | serve --config <file>]"
+                "usage: tvs-mobile [--version | healthcheck [--addr <host:port> | --config <file>] | once|export --config <file> --out <dir> [--quiet-seeds] | serve --config <file>]"
             );
             ExitCode::from(2)
         }
@@ -198,6 +219,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 
 fn run_export(args: &[String]) -> Result<(), String> {
+    let quiet = args.iter().any(|a| a == "--quiet-seeds");
     let config_path = flag(args, "--config").unwrap_or_else(|| "config.toml".to_owned());
     let out_dir = PathBuf::from(flag(args, "--out").unwrap_or_else(|| "out".to_owned()));
     let config = load_config(&config_path)?;
@@ -227,7 +249,10 @@ fn run_export(args: &[String]) -> Result<(), String> {
         let payload = match runtime.block_on(fetch(&client, &seed.url)) {
             Ok(payload) => payload,
             Err(e) => {
-                eprintln!("warning: seed {}: {e}", seed.name);
+                eprintln!(
+                    "{}",
+                    maybe_redact(quiet, format!("warning: seed {}: {e}", seed.name))
+                );
                 Vec::new()
             }
         };
@@ -247,9 +272,9 @@ fn run_export(args: &[String]) -> Result<(), String> {
     let (groups, errors) = aggregate(&inputs);
     for error in &errors {
         if error.starts_with("note: ") {
-            eprintln!("{error}");
+            eprintln!("{}", maybe_redact(quiet, error.clone()));
         } else {
-            eprintln!("warning: {error}");
+            eprintln!("{}", maybe_redact(quiet, format!("warning: {error}")));
         }
     }
     let family = groups.iter().filter(|g| g.family().is_some()).count();
@@ -263,9 +288,10 @@ fn run_export(args: &[String]) -> Result<(), String> {
         groups.len()
     );
 
-    let (scores, fast_urls) = probe_scores(&config, &client, &runtime, &groups);
+    let (scores, fast_urls) = probe_scores(&config, &client, &runtime, &groups, quiet);
 
-    write_documents(&config, &out_dir, &groups, &scores, &fast_urls)
+    write_documents(&config, &out_dir, &groups, &scores, &fast_urls)?;
+    write_meta(&config, &out_dir, &groups)
 }
 fn stale_documents(config: &Config) -> Vec<String> {
     let mut names = Vec::new();
@@ -296,6 +322,39 @@ fn stale_documents(config: &Config) -> Vec<String> {
         }
     }
     names
+}
+
+/// Write `meta.json` next to the documents: counts, adult gate and
+/// the schema version the Cloudflare Worker checks (fail closed).
+fn write_meta(
+    config: &Config,
+    out_dir: &std::path::Path,
+    groups: &[tvs_mobile_core::SourceGroup],
+) -> Result<(), String> {
+    let family = groups.iter().filter(|g| g.family().is_some()).count();
+    let adult = groups.iter().filter(|g| g.adult().is_some()).count();
+    let unknown = groups
+        .iter()
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Unknown)
+        .count();
+    let generated_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let meta = serde_json::json!({
+        "schema": DEPLOY_TEMPLATE_VERSION,
+        "version": env!("CARGO_PKG_VERSION"),
+        "generated_at": generated_at,
+        "groups": groups.len(),
+        "family": family,
+        "adult": adult,
+        "unknown": unknown,
+        "adult_enabled": config.adult.enabled,
+    });
+    let file = out_dir.join("meta.json");
+    std::fs::write(&file, meta.to_string())
+        .map_err(|e| format!("write {}: {e}", file.display()))?;
+    println!("wrote {}", file.display());
+    Ok(())
 }
 
 fn write_documents(
@@ -690,7 +749,10 @@ async fn do_refresh(
         let payload = match fetch(client, &seed.url).await {
             Ok(payload) => payload,
             Err(e) => {
-                eprintln!("warning: seed {}: {e}", seed.name);
+                eprintln!(
+                    "{}",
+                    maybe_redact(false, format!("warning: seed {}: {e}", seed.name))
+                );
                 Vec::new()
             }
         };
@@ -763,6 +825,7 @@ fn probe_scores(
     client: &PolicyClient,
     runtime: &tokio::runtime::Runtime,
     groups: &[tvs_mobile_core::SourceGroup],
+    quiet: bool,
 ) -> (HashMap<String, i64>, std::collections::HashSet<String>) {
     let mut scores: HashMap<String, i64> = HashMap::new();
     let mut fast_urls = std::collections::HashSet::new();
@@ -783,9 +846,15 @@ fn probe_scores(
     for result in results {
         if !result.ok {
             eprintln!(
-                "warning: probe {}: {}",
-                result.api_url,
-                result.error.as_deref().unwrap_or("unreachable")
+                "{}",
+                maybe_redact(
+                    quiet,
+                    format!(
+                        "warning: probe {}: {}",
+                        result.api_url,
+                        result.error.as_deref().unwrap_or("unreachable")
+                    )
+                )
             );
         }
         if result.tier() == tvs_mobile_probe::SpeedTier::Fast {
@@ -926,5 +995,23 @@ mod tests {
             .block_on(super::fetch(&client, &url))
             .expect("https fetch works");
         assert_ne!(body.len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::{maybe_redact, redact_urls};
+
+    #[test]
+    fn redact_urls_hides_seed_and_source_urls() {
+        assert_eq!(
+            redact_urls("warning: seed x: fetch https://example.com/a.json: HTTP 404"),
+            "warning: seed x: fetch <url> HTTP 404"
+        );
+        assert_eq!(
+            redact_urls("note: parsed 0 sources"),
+            "note: parsed 0 sources"
+        );
+        assert_eq!(maybe_redact(false, "https://a.b/c".into()), "https://a.b/c");
     }
 }
