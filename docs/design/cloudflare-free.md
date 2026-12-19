@@ -1,6 +1,6 @@
 # 设计：Cloudflare 免费档部署（方案 A）
 
-状态：草案，待维护者审核。分支 `cf-free`。
+状态：已审，待实施。分支 `cf-free`。
 目标：在**零月费**下提供与自托管 `serve` 等价的订阅服务——成人隔离、
 探活测速、token scope 鉴权全部保留。重活（拉种子、聚合、探活）放在
 GitHub Actions，Cloudflare 免费档只做存储与分发。
@@ -122,8 +122,10 @@ meta 缺失或读取失败时默认拒绝 adult/all（fail closed）。
   且周期/封禁固定 10 秒、表达式仅 Path，不够用。
 - 管理页：复用现有 admin.html 的 token/状态部分做静态页
   （Workers Static Assets；静态资源不经 Worker，CSP nonce 做不到，
-  改无内联脚本（现有内联脚本拆外部文件）+ `_headers` 下发
-  固定 hash 的 CSP；admin token 只存
+  改无内联脚本 + `_headers` 下发 CSP（`script-src 'self'`
+  即可，无需固定 hash）；拆内联脚本只改 CF 版裁剪副本，
+  不动 serve 的 admin.html（守「不改 serve 行为」）；
+  admin token 只存
   sessionStorage，关页即失效），种子管理与
   override 页**不提供**：
   种子改 Actions Secret，override 暂不支持（见 §6 取舍）。
