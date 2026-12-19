@@ -408,7 +408,11 @@ async fn admin_page() -> Response {
     // reverse proxy, so 'unsafe-inline' is not good enough. The
     // nonce is substituted into the script/style tags; there are no
     // inline style attributes or event handlers.
-    let nonce = random_hex(16).unwrap_or_else(|_| "static-fallback".to_owned());
+    // A predictable fallback nonce would defeat the CSP, so a
+    // randomness failure is a 500, not a degraded page.
+    let Ok(nonce) = random_hex(16) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "nonce generation failed").into_response();
+    };
     let html = include_str!("admin.html").replace("__CSP_NONCE__", &nonce);
     let csp = format!(
         "default-src 'none'; script-src 'nonce-{nonce}'; \
