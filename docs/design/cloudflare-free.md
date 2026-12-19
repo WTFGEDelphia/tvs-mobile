@@ -219,3 +219,22 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
 
 - 不做纯 Workers 刷新（§1）、不做 Pages 变体（§7.4 已定）、
   不改 serve 形态行为、不引入新 Rust 依赖。
+
+## 10. 仓库与版本策略（2026-12-19 定版）
+
+同仓、一条版本线，不单独编号、不长期保留分支：
+
+- 两种形态共享 core/adapters/probe 一份核心（成人隔离不分叉）；
+  自托管入口为 store/server/cli `serve`，CF 入口为
+  `deploy/cloudflare/` 模板（Worker TS + workflow），不进 Cargo
+  workspace、不进二进制、不影响现有 CI 必过检查。
+- 实施在 cf-free 分支，完成后合并回 dev 并删分支，随正常发版
+  交付；部署仓 `VERSION` pin 主项目版本号，自动升级跟主线
+  Release，meta 带 version。形态区分靠 README/Release notes
+  标注，不靠版本号。
+- Worker 模板热修而主项目未发版时，直接改模板文件随 dev 提交，
+  部署者同步文件即可，不打 tag。
+- 模板目录保持自包含（自己的 package.json/wrangler 配置），
+  TS 检查为可选 CI，不污染 Rust 流水线。
+- 不选独立仓库（版本同步靠人工、双份 CI/发版）与长期分支
+  （与 dev 漂移、cherry-pick 易漏）。
