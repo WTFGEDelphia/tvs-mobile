@@ -5,10 +5,13 @@
 //! `&[FamilySource]`, and a `FamilySource` is always a member whose own
 //! effective status is [`AdultStatus::NonAdult`]. Mirror variants of one
 //! site form a group; a group enters the family tier only through such a
-//! member, and any [`AdultStatus::AdultOnly`] member blocks the whole
-//! group. `Mixed`/`Unknown` siblings do not block: the picked endpoint
-//! itself carries positive non-adult evidence and no adult evidence
-//! (cross-seed merging lets adult evidence win for the same endpoint).
+//! member, and any [`AdultStatus::AdultOnly`] or [`AdultStatus::Mixed`]
+//! member blocks the whole group: mirror variants share one host and
+//! usually one CMS/catalogue, so a mixed sibling is evidence about the
+//! site itself, not just that endpoint. Only `Unknown` siblings do not
+//! block — absence of evidence about a variant does not taint a member
+//! with positive non-adult evidence (cross-seed merging lets adult
+//! evidence win for the same endpoint).
 
 /// Adult classification of a source.
 ///
@@ -205,7 +208,8 @@ impl SourceGroup {
     }
 
     /// The group as family-safe, iff it has a confirmed non-adult member
-    /// and no adult-only member. Isolation is decided here; which
+    /// and no adult-only or mixed member (`Unknown` siblings allowed).
+    /// Isolation is decided here; which
     /// non-adult variant to serve is chosen afterwards per vantage point
     /// via [`FamilyGroup::best_by`], which never picks a member of any
     /// other status.
@@ -215,11 +219,13 @@ impl SourceGroup {
             .members
             .iter()
             .any(|m| m.effective_status() == AdultStatus::NonAdult);
-        let has_adult = self
-            .members
-            .iter()
-            .any(|m| m.effective_status() == AdultStatus::AdultOnly);
-        if has_non_adult && !has_adult {
+        let has_blocking = self.members.iter().any(|m| {
+            matches!(
+                m.effective_status(),
+                AdultStatus::AdultOnly | AdultStatus::Mixed
+            )
+        });
+        if has_non_adult && !has_blocking {
             Some(FamilyGroup { group: self })
         } else {
             None
@@ -399,20 +405,48 @@ mod tests {
     }
 
     #[test]
-    fn mixed_sibling_does_not_block_clean_variant_from_family() {
-        // The group status stays Mixed (strictest member), but the
-        // confirmed non-adult endpoint itself may serve the family tier;
-        // the mixed variant is never the pick, however it scores.
+    fn mixed_sibling_blocks_clean_variant_from_family() {
+        // Mirror variants share one host/CMS, so a mixed sibling is
+        // evidence about the site: the clean endpoint must not carry
+        // the group into the family tier.
         let group = SourceGroup::new(vec![
             Source::new("clean", "https://a.invalid/1", AdultStatus::NonAdult),
             Source::new("mixed", "https://a.invalid/2", AdultStatus::Mixed),
             Source::new("unknown", "https://a.invalid/3", AdultStatus::Unknown),
         ]);
         assert_eq!(group.effective_status(), AdultStatus::Mixed);
+        assert!(group.family().is_none());
+        assert!(group.adult().is_none());
+    }
+
+    #[test]
+    fn unknown_sibling_does_not_block_clean_variant_from_family() {
+        // Unknown is absence of evidence about that variant; the
+        // confirmed non-adult member still serves the family tier and
+        // is the only possible pick, however siblings score.
+        let group = SourceGroup::new(vec![
+            Source::new("clean", "https://a.invalid/1", AdultStatus::NonAdult),
+            Source::new("unknown", "https://a.invalid/2", AdultStatus::Unknown),
+        ]);
+        assert_eq!(group.effective_status(), AdultStatus::Unknown);
         let family = group.family().expect("clean member enters family");
         let pick = family.best_by(|s| if s.name() == "clean" { 1 } else { 100 });
         assert_eq!(pick.source().name(), "clean");
-        assert!(group.adult().is_none());
+    }
+
+    #[test]
+    fn override_to_mixed_blocks_sibling_endpoints_from_family() {
+        // The operator overrides one mirror to Mixed ("this site mixes
+        // adult content"); same-host non-adult endpoints must not slip
+        // into the family tier around that ruling.
+        let mut overridden = Source::new("flagged", "https://a.invalid/2", AdultStatus::NonAdult);
+        overridden.set_manual_override(Some(AdultStatus::Mixed));
+        let group = SourceGroup::new(vec![
+            Source::new("clean", "https://a.invalid/1", AdultStatus::NonAdult),
+            overridden,
+        ]);
+        assert_eq!(group.effective_status(), AdultStatus::Mixed);
+        assert!(group.family().is_none());
     }
 
     #[test]
@@ -440,8 +474,8 @@ mod tests {
     #[test]
     fn group_status_uses_effective_status() {
         // Raw statuses are all NonAdult; the override makes one Mixed.
-        // Group status follows the override, and the family pick is the
-        // member that stayed non-adult.
+        // Group status follows the override, and the mixed member blocks
+        // the whole group from the family tier.
         let mut overridden = Source::new("flagged", "https://a.invalid/2", AdultStatus::NonAdult);
         overridden.set_manual_override(Some(AdultStatus::Mixed));
         let group = SourceGroup::new(vec![
@@ -449,8 +483,7 @@ mod tests {
             overridden,
         ]);
         assert_eq!(group.effective_status(), AdultStatus::Mixed);
-        let pick = group.family().expect("clean member").best_by(|_| 0);
-        assert_eq!(pick.source().name(), "clean");
+        assert!(group.family().is_none());
     }
 
     #[test]
