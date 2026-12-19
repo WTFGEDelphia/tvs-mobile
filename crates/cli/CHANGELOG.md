@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.3...v0.1.4) - 2026-12-19
+
+### Fixed
+
+- *(server)* CSP nonce for admin page, relax seed delete guard with config fallback
+- subtract reference guard, public_base_url validation, trust-declaration audit
+
+### Other
+
+- changelog_include library crates, backfill 0.1.2/0.1.3 notes
+
 ### Added
 
 - admin UI redesign: theme auto/light/dark, stat cards, source search/filter, copy buttons
