@@ -1,7 +1,10 @@
 # Cloudflare 免费档部署指南（方案 A）
 
 状态：已审设计（见 `docs/design/cloudflare-free.md`），实施中。
-本指南随实现落地同步更新；标注「模板」的步骤在实现完成后可直接照抄。
+配置写法按 Cloudflare / GitHub 官方文档核对（2026-12-19）：
+Wrangler 配置、Rate Limiting binding、Custom Domains、Static
+Assets `_headers`、Actions schedule/secrets、attestation 验证。
+标注「模板」的步骤在实现完成后可直接照抄。
 
 零月费形态：GitHub Actions（私有部署仓）每 6 小时拉种子、聚合、
 成人隔离、渲染订阅文档，上传 Cloudflare Workers KV；免费 Worker
@@ -19,10 +22,12 @@
 
 ## 1. 创建 Cloudflare 资源
 
-1. **KV namespace**：Dashboard → Workers & Pages → KV → Create，
-   记下 namespace ID。存订阅文档与 meta。
-2. **D1 数据库**：Workers & Pages → D1 → Create，记下 database ID。
-   存 token 表。不要启用读副本/Sessions API（强一致前提）。
+1. **KV namespace**：`npx wrangler kv namespace create TVS_DOCS`
+   （或 Dashboard → Workers & Pages → KV → Create），记下
+   namespace ID。存订阅文档与 meta。
+2. **D1 数据库**：`npx wrangler d1 create tvs-mobile`，记下
+   database ID。存 token 表。不要启用读副本/Sessions API
+   （强一致前提）。
 3. **API token**（给 Actions 写 KV）：My Profile → API Tokens →
    Create Token，权限 Workers KV Storage Edit。
    （能否限定单 namespace 以实现时实查为准，指南届时写明。）
@@ -41,7 +46,40 @@ npx wrangler secret put TVS_ADMIN_TOKEN   # 自己生成 32 字节随机串
 npx wrangler deploy
 ```
 
-wrangler.toml 模板关键项（不要改掉）：
+`wrangler.jsonc` 模板（关键项不要改掉）：
+
+```jsonc
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tvs-mobile",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-19",
+  "workers_dev": false,
+  "routes": [{ "pattern": "tvs.example.com", "custom_domain": true }],
+  "observability": { "enabled": false },
+  "assets": { "directory": "./public" },
+  "kv_namespaces": [{ "binding": "DOCS", "id": "<KV namespace ID>" }],
+  "d1_databases": [{
+    "binding": "DB", "database_name": "tvs-mobile",
+    "database_id": "<D1 database ID>"
+  }],
+  "ratelimits": [{
+    "name": "ADMIN_LIMITER", "namespace_id": "1001",
+    "simple": { "limit": 5, "period": 60 }
+  }]
+}
+```
+
+管理页 CSP 由 `public/_headers` 下发（无内联脚本）：
+
+```
+/admin*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Cache-Control: no-store
+```
+
+要点：
 
 - `observability.enabled = false` —— Workers Logs 默认开启且
   invocation log 含完整 URL，订阅 token 在路径里，必须关。
@@ -87,8 +125,22 @@ workflow 每轮做的事：下载 `VERSION` 对应 Release 二进制 →
 （计数、adult_enabled、版本、时间）。全种子失败则 job 失败、
 KV 旧文档不动。
 
-定时：`cron: '17 */6 * * *'`（非整点避高峰；Actions cron 可能
-延迟几分钟，6 小时周期无碍。私有仓不受 60 天无活动停用影响）。
+定时（POSIX cron，UTC，最短间隔 5 分钟，跑默认分支最新提交）：
+
+```yaml
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write   # 模式一回写 VERSION；模式二可收为 read
+concurrency: refresh
+```
+
+非整点避高峰；Actions cron 可能延迟几分钟，6 小时周期无碍。
+私有仓不受 60 天无活动停用影响（该规则只针对公开仓）。
+二进制校验命令：`gh attestation verify <asset> -R WTFGEDelphia/tvs-mobile`；
+查最新版：`gh api repos/WTFGEDelphia/tvs-mobile/releases/latest --jq .tag_name`。
 
 ## 4. 签发 token 与客户端导入
 
