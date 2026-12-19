@@ -118,7 +118,8 @@ meta 缺失或读取失败时默认拒绝 adult/all（fail closed）。
   session（免费档管理面低频使用，Bearer 足够，省 CSRF 面）。
   登录限速用 Workers Rate Limiting binding（period=60，按节点
   近似计数，5 次/60 秒/IP 对齐 serve；只对鉴权失败计数，
-  key 用 cf-connecting-ip）；WAF 免费档只有 1 条规则
+  key 用 cf-connecting-ip；
+  binding 无只查不计数，对所有 admin 请求计数）；WAF 免费档只有 1 条规则
   且周期/封禁固定 10 秒、表达式仅 Path，不够用。
 - 管理页：复用现有 admin.html 的 token/状态部分做静态页
   （Workers Static Assets；静态资源不经 Worker，CSP nonce 做不到，
@@ -234,6 +235,12 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
   标注，不靠版本号。
 - Worker 模板热修而主项目未发版时，直接改模板文件随 dev 提交，
   部署者同步文件即可，不打 tag。
+- 升级默认 pin 版本 + 每周 PR 人工合并（成人隔离硬约束：
+  逻辑回退不让 job 失败，自动跟随会把回退上线）；自动模式
+  须满足发布满 7 天 + 未标记回退。刷新 job `contents: read`，
+  回写 VERSION 的 job 单独 write 且不挂 Secrets。
+- meta 带 schema 版本，Worker 不认识即拒绝（fail closed）；
+  D1 schema 用 wrangler d1 migrations 管理。
 - 模板目录保持自包含（自己的 package.json/wrangler 配置），
   TS 检查为可选 CI，不污染 Rust 流水线。
 - 不选独立仓库（版本同步靠人工、双份 CI/发版）与长期分支

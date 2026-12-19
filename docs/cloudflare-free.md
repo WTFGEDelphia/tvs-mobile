@@ -30,7 +30,8 @@ Assets `_headers`、Actions schedule/secrets、attestation 验证。
    （强一致前提）。
 3. **API token**（给 Actions 写 KV）：My Profile → API Tokens →
    Create Token，权限 Workers KV Storage Edit。
-   （能否限定单 namespace 以实现时实查为准，指南届时写明。）
+   （能否限定单 namespace 实施时必须实查并在此写明结论，
+   不得以「待实查」发布。）
 4. 记下 Account ID（Dashboard 右侧栏）。
 
 ## 2. 部署 Worker
@@ -55,6 +56,7 @@ npx wrangler deploy
   "main": "src/index.ts",
   "compatibility_date": "2026-12-19",
   "workers_dev": false,
+  "preview_urls": false,
   "routes": [{ "pattern": "tvs.example.com", "custom_domain": true }],
   "observability": { "enabled": false },
   "assets": { "directory": "./public" },
@@ -84,7 +86,8 @@ npx wrangler deploy
 - `observability.enabled = false` —— Workers Logs 默认开启且
   invocation log 含完整 URL，订阅 token 在路径里，必须关。
 - Rate Limiting binding（period=60）——管理 API 鉴权失败限速
-  5 次/60 秒/IP（key 用 cf-connecting-ip，只计失败）。
+  5 次/60 秒/IP（key 用 cf-connecting-ip；binding 无「只查不计数」接口，
+  对所有 admin 请求计数，低频无碍）。
 - KV / D1 binding 名称与 Worker 代码一致。
 - Custom Domain 绑定到你的域名（如 `tvs.example.com`）。
 
@@ -103,8 +106,9 @@ npx wrangler deploy
    |---|---|
    | `TVS_CONFIG_TOML` | 完整 config.toml（种子、adult/probe 开关） |
    | `CF_API_TOKEN` | §1.3 的 KV API token |
-   | `CF_ACCOUNT_ID` | Cloudflare Account ID |
-   | `CF_KV_NAMESPACE_ID` | KV namespace ID |
+   非机密项放 Variables（Settings → Secrets and variables →
+   Actions → Variables）：`CF_ACCOUNT_ID`、`CF_KV_NAMESPACE_ID`
+   （ID 不是机密，不必进 Secrets）。
 
 4. config.toml 要点（CF 形态）：
    - `probe.enabled = false`（首版定版：境外探活会把拒绝境外 IP
@@ -133,7 +137,7 @@ on:
     - cron: '17 */6 * * *'
   workflow_dispatch:
 permissions:
-  contents: write   # 模式一回写 VERSION；模式二可收为 read
+  contents: read    # 刷新 job；回写 VERSION 的 job 单独 write
 concurrency: refresh
 ```
 
@@ -157,22 +161,30 @@ concurrency: refresh
 
 两种模式，部署仓 `VERSION` 文件控制：
 
-**模式一：自动跟随最新版（默认模板）**
-refresh workflow 每轮先查 GitHub 最新 Release；有新版则用新版
-二进制跑本轮刷新（sha256 + attestation 校验照常），并把
-`VERSION` 更新提交回部署仓。项目发新版后最迟 6 小时自动升级，
-无需人工。风险：上游破坏性变更会直接生效——config 格式变更
-时 job 会失败告警、旧文档保留，不会发坏订阅，但需人工改
-`TVS_CONFIG_TOML`。
+**模式一（默认）：pin 版本 + 每周升级 PR**
+`VERSION` 固定，weekly workflow 查新版并开 PR 改 `VERSION`
+（附 Release notes 链接，单独声明 `pull-requests: write`）；
+你审阅合并后下轮刷新生效。成人隔离是硬约束，升级必须人工
+确认——逻辑回退（如家庭档分组放宽）不会让 job 失败，只会
+生成格式合法、内容错误的订阅，自动跟随会在 6 小时内把回退
+上线到 family。
 
-**模式二：pin 版本 + 每周升级 PR**
-`VERSION` 固定，另加 weekly workflow 查新版并开 PR 改
-`VERSION`（附 Release notes 链接）；你审阅合并后下轮刷新生效。
-适合想逐版确认的部署者。模板二选一，默认模式一。
+**模式二（可选）：自动跟随最新版**
+refresh 每轮查最新 Release，有新版自动升级并回写 `VERSION`。
+仅在同时满足两条件时启用：Release 发布满 7 天才升；该版本
+未被标记回退（Release notes 无升级警告）。风险自担：逻辑
+回退仍可能自动上线，config 格式变更则 job 失败、旧文档保留。
+
+权限拆分（两模式通用）：刷新 job 只给 `contents: read`
+（它持有 CF token 与种子 Secret 并运行下载的二进制）；
+回写 `VERSION` 的 job 单独拿 `contents: write` 且不挂
+任何 Secrets。
 
 回滚：把 `VERSION` 改回旧版并手动触发 refresh；KV 文档随之
-回退。token 表结构向后兼容（新版 schema 迁移在 Worker 部署
-说明中标注）。
+回退。D1 schema 用 `wrangler d1 migrations` 管理，迁移随
+Worker 升级执行。版本错位防护：meta 带 schema 版本，Worker
+遇到不认识的版本拒绝服务（fail closed），二进制与 Worker
+必须同版升级。
 
 Worker 本身升级：项目发版说明标注 Worker 有变更时，在部署仓
 同步 `deploy/cloudflare/worker/` 后 `npx wrangler deploy`；
