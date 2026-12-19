@@ -293,7 +293,10 @@ mod tests {
             base_url: None,
         };
         let (groups, errors) = aggregate(&[seed, family]);
-        assert_eq!(errors, [] as [std::string::String; 0]);
+        assert_eq!(
+            errors,
+            ["note: 1 mixed/unknown entries confirmed non_adult by family-tier seeds"]
+        );
         groups
     }
 

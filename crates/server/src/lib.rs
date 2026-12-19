@@ -769,6 +769,18 @@ async fn create_seed(
             );
         }
     }
+    if !body.enabled {
+        let referrers = subtract_referrers(&state, &name);
+        if !referrers.is_empty() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "seed is referenced by subtract of {}; remove that reference first",
+                    referrers.join(", ")
+                ),
+            );
+        }
+    }
     let seed = SeedRecord {
         name,
         url,
@@ -787,6 +799,18 @@ async fn create_seed(
     }
 }
 
+/// Names of merged seeds whose `subtract` references `name`.
+/// Deleting or disabling a referenced seed would break the diff, so
+/// both operations are rejected while a reference exists.
+fn subtract_referrers(state: &AppState, name: &str) -> Vec<String> {
+    let db = state.store.list_seeds().unwrap_or_default();
+    merge_seeds(&state.settings.config_seeds, &db)
+        .iter()
+        .filter(|(seed, _)| seed.name != name && seed.subtract.as_deref() == Some(name))
+        .map(|(seed, _)| seed.name.clone())
+        .collect()
+}
+
 async fn delete_seed(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -794,6 +818,16 @@ async fn delete_seed(
 ) -> Response {
     if let Err(response) = require_auth(&state, &headers, true) {
         return response;
+    }
+    let referrers = subtract_referrers(&state, &name);
+    if !referrers.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "seed is referenced by subtract of {}; remove that reference first",
+                referrers.join(", ")
+            ),
+        );
     }
     match state.store.delete_seed(&name) {
         Ok(true) => Json(json!({ "deleted": true })).into_response(),
@@ -1112,6 +1146,74 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn seed_delete_and_disable_blocked_while_referenced() {
+        let (state, _, _) = fixture(true);
+        let app = admin_router(state);
+        let auth = format!("Bearer {ADMIN}");
+        let post = |body: &'static str| {
+            Request::post("/api/v1/seeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        // DB seed "plus" subtracts config seed "cfg".
+        let response = app
+            .clone()
+            .oneshot(post(
+                r#"{"name":"plus","url":"https://p.invalid/a.json","format":"lunatv","subtract":"cfg"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        // Disabling the referenced seed via upsert is rejected.
+        let response = app
+            .clone()
+            .oneshot(post(
+                r#"{"name":"cfg","url":"https://cfg.invalid/x.json","format":"lunatv","enabled":false}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_text(response).await.contains("plus"));
+        // Deleting a referenced DB seed is rejected too: make "base"
+        // referenced by "plus2", then try to delete "base".
+        for body in [
+            r#"{"name":"base","url":"https://b.invalid/a.json","format":"lunatv"}"#,
+            r#"{"name":"plus2","url":"https://p2.invalid/a.json","format":"lunatv","subtract":"base"}"#,
+        ] {
+            let response = app.clone().oneshot(post(body)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/v1/seeds/base")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_text(response).await.contains("plus2"));
+        // Removing the referrer first unblocks the delete.
+        for name in ["plus2", "base"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::delete(format!("/api/v1/seeds/{name}"))
+                        .header(header::AUTHORIZATION, &auth)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+        }
     }
 
     #[tokio::test]

@@ -84,6 +84,13 @@ addresses and refresh interval, the opt-in adult tier, probing
 (`libretv` / `lunatv` / `tvbox` / `plain` formats, with tier-difference
 adult tagging via `subtract`).
 
+Seed tiers are trust declarations: marking a seed `non_adult` asserts
+every source in it is family-safe, and that confirmation wins over a
+`mixed`/`unknown` listing of the same endpoint from another seed
+(explicit per-source adult marks still win over everything). Only
+declare `non_adult` for seeds you actually trust; the refresh log
+counts how many mixed/unknown entries a family-tier seed confirmed.
+
 ## Development
 
 Daily development happens on the `dev` branch; after each release `dev`

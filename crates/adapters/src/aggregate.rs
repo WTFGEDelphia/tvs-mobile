@@ -31,6 +31,9 @@ pub struct SeedInput {
     pub base_url: Option<String>,
 }
 
+/// Per-endpoint aggregation entry: (source, name votes, statuses seen).
+type Entry = (Source, HashMap<String, usize>, HashSet<AdultStatus>);
+
 /// Parse, tag, de-duplicate and group all seeds. A failing seed is
 /// reported in the error list and skipped; the rest still aggregate.
 pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
@@ -64,12 +67,16 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
         }
     }
 
-    // normalized api_url -> (source, name votes)
-    let mut by_url: HashMap<String, (Source, HashMap<String, usize>)> = HashMap::new();
+    // normalized api_url -> (source, name votes, statuses seen)
+    let mut by_url: HashMap<String, Entry> = HashMap::new();
+    let seed_names: HashSet<&str> = seeds.iter().map(|s| s.name.as_str()).collect();
     for seed in seeds {
         let Some(sources) = parsed.get(seed.name.as_str()) else {
             continue;
         };
+        if subtract_guard(seed, &seed_names, &parsed, &mut errors) {
+            continue;
+        }
         let subtracted: HashSet<String> = seed
             .subtract
             .as_deref()
@@ -93,8 +100,9 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
                 let mut source = Source::new(raw.name.clone(), api_url.clone(), status);
                 source.set_detail_url(raw.detail_url.clone());
                 source.set_site_type(raw.site_type);
-                (source, HashMap::new())
+                (source, HashMap::new(), HashSet::new())
             });
+            entry.2.insert(status);
             // Same endpoint from several seeds: positive evidence
             // beats absence of evidence. AdultOnly (explicit mark or
             // tier difference) wins over everything; a family-tier
@@ -121,9 +129,11 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
         }
     }
 
+    audit_confirmed(&by_url, &mut errors);
+
     // Most frequent name wins; group mirror variants by host.
     let mut groups: HashMap<String, Vec<Source>> = HashMap::new();
-    for (source, votes) in by_url.into_values() {
+    for (source, votes, _) in by_url.into_values() {
         let name = votes
             .into_iter()
             .max_by_key(|(_, count)| *count)
@@ -140,6 +150,59 @@ pub fn aggregate(seeds: &[SeedInput]) -> (Vec<SourceGroup>, Vec<String>) {
     let mut groups: Vec<SourceGroup> = groups.into_values().map(SourceGroup::new).collect();
     groups.sort_by(|a, b| a.members()[0].name().cmp(b.members()[0].name()));
     (groups, errors)
+}
+
+/// Subtract-reference guard. Returns true when the seed must be
+/// skipped: its `subtract` target is not configured at all (deleted
+/// or disabled after this seed was created) — skipping with a named
+/// warning beats aborting the refresh and freezing subscriptions on
+/// the old snapshot. A configured target that yielded no sources
+/// (fetch/parse failure) only warns: the diff is empty, so the
+/// whole seed is marked adult, which is the safe direction.
+fn subtract_guard(
+    seed: &SeedInput,
+    seed_names: &HashSet<&str>,
+    parsed: &HashMap<&str, Vec<crate::RawSource>>,
+    errors: &mut Vec<String>,
+) -> bool {
+    let Some(target) = &seed.subtract else {
+        return false;
+    };
+    if !seed_names.contains(target.as_str()) {
+        errors.push(format!(
+            "seed {}: subtract references unknown seed {target:?}; skipping this seed",
+            seed.name
+        ));
+        return true;
+    }
+    if parsed.get(target.as_str()).is_none_or(Vec::is_empty) {
+        errors.push(format!(
+            "seed {}: subtract target {target:?} yielded no sources; \
+             whole seed marked adult (safe direction)",
+            seed.name
+        ));
+    }
+    false
+}
+
+/// Audit count: endpoints a mixed/unknown seed listed that a
+/// `non_adult` (family-tier) seed confirmed into the family tier.
+/// `non_adult` is a trust declaration; this makes its reach visible
+/// in the refresh log.
+fn audit_confirmed(by_url: &HashMap<String, Entry>, errors: &mut Vec<String>) {
+    let confirmed = by_url
+        .values()
+        .filter(|(source, _, seen)| {
+            source.effective_status() == AdultStatus::NonAdult
+                && seen.contains(&AdultStatus::NonAdult)
+                && (seen.contains(&AdultStatus::Mixed) || seen.contains(&AdultStatus::Unknown))
+        })
+        .count();
+    if confirmed > 0 {
+        errors.push(format!(
+            "note: {confirmed} mixed/unknown entries confirmed non_adult by family-tier seeds"
+        ));
+    }
 }
 
 fn merge_status(a: AdultStatus, b: AdultStatus) -> AdultStatus {
@@ -261,10 +324,57 @@ mod tests {
                 {"name":"丙","api":"https://c.invalid/api"}
             ]}"#,
         );
-        let (groups, _) = aggregate(&[family, mixed]);
+        let (groups, errors) = aggregate(&[family, mixed]);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("note: 1 mixed/unknown entries confirmed non_adult"))
+        );
         assert_eq!(groups.len(), 3);
         assert_eq!(groups.iter().filter(|g| g.family().is_some()).count(), 1);
         assert_eq!(groups.iter().filter(|g| g.adult().is_some()).count(), 1);
+    }
+
+    #[test]
+    fn subtract_unknown_target_skips_seed_not_refresh() {
+        let orphan = seed(
+            "plus",
+            AdultStatus::NonAdult,
+            Some("gone"),
+            r#"{"sources":[{"name":"甲","api":"https://a.invalid/api"}]}"#,
+        );
+        let other = seed(
+            "base",
+            AdultStatus::NonAdult,
+            None,
+            r#"{"sources":[{"name":"乙","api":"https://b.invalid/api"}]}"#,
+        );
+        let (groups, errors) = aggregate(&[orphan, other]);
+        assert_eq!(groups.len(), 1);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("plus") && e.contains("gone"))
+        );
+    }
+
+    #[test]
+    fn subtract_target_empty_marks_adult_and_names_it() {
+        let family = seed("jin18", AdultStatus::NonAdult, None, r#"{"sources":[]}"#);
+        let plus = seed(
+            "jingjian",
+            AdultStatus::NonAdult,
+            Some("jin18"),
+            r#"{"sources":[{"name":"甲","api":"https://a.invalid/api"}]}"#,
+        );
+        let (groups, errors) = aggregate(&[family, plus]);
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].adult().is_some());
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("jingjian") && e.contains("jin18"))
+        );
     }
 
     #[test]
