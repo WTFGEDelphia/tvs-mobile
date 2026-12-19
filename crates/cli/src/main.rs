@@ -217,10 +217,11 @@ fn run_export(args: &[String]) -> Result<(), String> {
         if let Some(subtract) = &seed.subtract
             && !names.contains(subtract.as_str())
         {
-            return Err(format!(
-                "seed {}: subtract references unknown seed {subtract:?}",
+            eprintln!(
+                "warning: seed {}: subtract references unknown seed {subtract:?}; skipping",
                 seed.name
-            ));
+            );
+            continue;
         }
         // One seed failing must not abort the whole export.
         let payload = match runtime.block_on(fetch(&client, &seed.url)) {
@@ -245,13 +246,17 @@ fn run_export(args: &[String]) -> Result<(), String> {
 
     let (groups, errors) = aggregate(&inputs);
     for error in &errors {
-        eprintln!("warning: {error}");
+        if error.starts_with("note: ") {
+            eprintln!("{error}");
+        } else {
+            eprintln!("warning: {error}");
+        }
     }
     let family = groups.iter().filter(|g| g.family().is_some()).count();
     let adult = groups.iter().filter(|g| g.adult().is_some()).count();
     let unknown = groups
         .iter()
-        .filter(|g| g.effective_status() == AdultStatus::Unknown)
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Unknown)
         .count();
     println!(
         "aggregated {} groups: {family} family, {adult} adult, {unknown} unknown (held for review)",
@@ -358,12 +363,27 @@ fn probe_target_urls(config: &Config, groups: &[SourceGroup]) -> Vec<String> {
     let probe_adult = config.adult.enabled && config.probe.probe_adult;
     groups
         .iter()
-        .filter(|g| match g.effective_status() {
-            AdultStatus::NonAdult => true,
-            AdultStatus::AdultOnly | AdultStatus::Mixed => probe_adult,
-            AdultStatus::Unknown => false,
+        .flat_map(|g| {
+            // Family-serving members are always probed, including the
+            // non-adult member of a mixed/unknown group; its siblings
+            // are only fetched under the adult-probing opt-in.
+            let family_member = |m: &tvs_mobile_core::Source| {
+                g.family().is_some()
+                    && m.effective_status() == tvs_mobile_core::AdultStatus::NonAdult
+            };
+            g.members()
+                .iter()
+                .filter(move |m| {
+                    family_member(m)
+                        || (probe_adult
+                            && matches!(
+                                g.effective_status(),
+                                AdultStatus::AdultOnly | AdultStatus::Mixed
+                            ))
+                })
+                .map(|m| m.api_url().to_owned())
+                .collect::<Vec<_>>()
         })
-        .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
         .collect()
@@ -410,6 +430,14 @@ fn validate_config(config: &Config) -> Result<(), String> {
     if !hours.is_finite() || hours <= 0.0 || hours > 24.0 * 7.0 {
         return Err(format!(
             "server.refresh_hours must be finite, positive, and at most 168 (got {hours})"
+        ));
+    }
+    // A mistyped public_base_url would silently generate broken
+    // subscription links in the admin page; fail at startup instead.
+    let base = config.server.public_base_url.trim();
+    if !(base.is_empty() || base.starts_with("https://") || base.starts_with("http://")) {
+        return Err(format!(
+            "server.public_base_url must start with http:// or https:// (got {base:?})"
         ));
     }
     Ok(())
@@ -650,10 +678,13 @@ async fn do_refresh(
         if let Some(subtract) = &seed.subtract
             && !names.contains(subtract.as_str())
         {
-            return Err(format!(
-                "seed {}: subtract references unknown seed {subtract:?}",
+            // Deleted/disabled reference: skip this seed, never abort
+            // the whole refresh and freeze the old snapshot.
+            eprintln!(
+                "warning: seed {}: subtract references unknown seed {subtract:?}; skipping",
                 seed.name
-            ));
+            );
+            continue;
         }
         let payload = match fetch(client, &seed.url).await {
             Ok(payload) => payload,
@@ -676,7 +707,11 @@ async fn do_refresh(
     }
     let (groups, errors) = aggregate(&inputs);
     for error in &errors {
-        eprintln!("warning: {error}");
+        if error.starts_with("note: ") {
+            eprintln!("{error}");
+        } else {
+            eprintln!("warning: {error}");
+        }
     }
     let groups = apply_overrides(groups, &store.overrides()?);
 
@@ -708,11 +743,11 @@ async fn do_refresh(
     let adult = groups.iter().filter(|g| g.adult().is_some()).count();
     let mixed = groups
         .iter()
-        .filter(|g| g.effective_status() == AdultStatus::Mixed)
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Mixed)
         .count();
     let unknown = groups
         .iter()
-        .filter(|g| g.effective_status() == AdultStatus::Unknown)
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Unknown)
         .count();
     let detail = format!(
         "{} groups ({family} family, {adult} adult, {mixed} mixed, {unknown} unknown){probe_detail}",
@@ -862,6 +897,17 @@ mod tests {
             config.server.refresh_hours = bad;
             assert!(super::validate_config(&config).is_err(), "{bad}");
         }
+        config.server.refresh_hours = 6.0;
+        for bad in [
+            "tvs.example.com",
+            "ftp://tvs.example.com",
+            "//tvs.example.com",
+        ] {
+            config.server.public_base_url = bad.to_owned();
+            assert!(super::validate_config(&config).is_err(), "{bad}");
+        }
+        config.server.public_base_url = "https://tvs.example.com".to_owned();
+        assert!(super::validate_config(&config).is_ok());
     }
 
     /// Live-network smoke test through the full policy client.

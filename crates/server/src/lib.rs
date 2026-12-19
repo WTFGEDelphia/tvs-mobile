@@ -403,21 +403,31 @@ async fn subscription(
 }
 
 async fn admin_page() -> Response {
+    // Per-request nonce: the page is one embedded file with inline
+    // script/style, and the admin surface is reachable through the
+    // reverse proxy, so 'unsafe-inline' is not good enough. The
+    // nonce is substituted into the script/style tags; there are no
+    // inline style attributes or event handlers.
+    // A predictable fallback nonce would defeat the CSP, so a
+    // randomness failure is a 500, not a degraded page.
+    let Ok(nonce) = random_hex(16) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "nonce generation failed").into_response();
+    };
+    let html = include_str!("admin.html").replace("__CSP_NONCE__", &nonce);
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; \
+         style-src 'nonce-{nonce}'; connect-src 'self'; \
+         img-src 'self' data:; base-uri 'none'; form-action 'self'; \
+         frame-ancestors 'none'"
+    );
     (
         [
-            (
-                header::CONTENT_SECURITY_POLICY,
-                // The page is one embedded file with inline script and
-                // style; everything else is locked down.
-                "default-src 'none'; script-src 'unsafe-inline'; \
-                 style-src 'unsafe-inline'; connect-src 'self'; \
-                 img-src data:; base-uri 'none'; form-action 'self'; \
-                 frame-ancestors 'none'",
-            ),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, csp),
+            (header::X_FRAME_OPTIONS, "DENY".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
-        Html(include_str!("admin.html")),
+        Html(html),
     )
         .into_response()
 }
@@ -558,6 +568,13 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     let (groups, snapshot_at, last_refresh_at, last_error) = {
         let data = state.data.read().expect("data lock");
         for group in &data.groups {
+            // A group serving the family tier counts as family even
+            // when a mixed/unknown sibling makes its group status
+            // stricter, so the four counts sum to the group total.
+            if group.family().is_some() {
+                family += 1;
+                continue;
+            }
             match group.effective_status() {
                 AdultStatus::NonAdult => family += 1,
                 AdultStatus::AdultOnly => adult += 1,
@@ -769,6 +786,18 @@ async fn create_seed(
             );
         }
     }
+    if !body.enabled {
+        let referrers = subtract_referrers(&state, &name);
+        if !referrers.is_empty() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "seed is referenced by subtract of {}; remove that reference first",
+                    referrers.join(", ")
+                ),
+            );
+        }
+    }
     let seed = SeedRecord {
         name,
         url,
@@ -787,6 +816,18 @@ async fn create_seed(
     }
 }
 
+/// Names of merged seeds whose `subtract` references `name`.
+/// Deleting or disabling a referenced seed would break the diff, so
+/// both operations are rejected while a reference exists.
+fn subtract_referrers(state: &AppState, name: &str) -> Vec<String> {
+    let db = state.store.list_seeds().unwrap_or_default();
+    merge_seeds(&state.settings.config_seeds, &db)
+        .iter()
+        .filter(|(seed, _)| seed.name != name && seed.subtract.as_deref() == Some(name))
+        .map(|(seed, _)| seed.name.clone())
+        .collect()
+}
+
 async fn delete_seed(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -794,6 +835,26 @@ async fn delete_seed(
 ) -> Response {
     if let Err(response) = require_auth(&state, &headers, true) {
         return response;
+    }
+    // Deleting a DB seed that shadows a config seed of the same name
+    // leaves the config seed in place, so subtract references to the
+    // name still resolve; only guard names with no config fallback.
+    let has_config_fallback = state
+        .settings
+        .config_seeds
+        .iter()
+        .any(|seed| seed.name == name);
+    if !has_config_fallback {
+        let referrers = subtract_referrers(&state, &name);
+        if !referrers.is_empty() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "seed is referenced by subtract of {}; remove that reference first",
+                    referrers.join(", ")
+                ),
+            );
+        }
     }
     match state.store.delete_seed(&name) {
         Ok(true) => Json(json!({ "deleted": true })).into_response(),
@@ -1115,6 +1176,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn seed_delete_and_disable_blocked_while_referenced() {
+        let (state, _, _) = fixture(true);
+        let app = admin_router(state);
+        let auth = format!("Bearer {ADMIN}");
+        let post = |body: &'static str| {
+            Request::post("/api/v1/seeds")
+                .header(header::AUTHORIZATION, &auth)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap()
+        };
+        // DB seed "plus" subtracts config seed "cfg".
+        let response = app
+            .clone()
+            .oneshot(post(
+                r#"{"name":"plus","url":"https://p.invalid/a.json","format":"lunatv","subtract":"cfg"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        // Disabling the referenced seed via upsert is rejected.
+        let response = app
+            .clone()
+            .oneshot(post(
+                r#"{"name":"cfg","url":"https://cfg.invalid/x.json","format":"lunatv","enabled":false}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_text(response).await.contains("plus"));
+        // Deleting a referenced DB seed is rejected too: make "base"
+        // referenced by "plus2", then try to delete "base".
+        for body in [
+            r#"{"name":"base","url":"https://b.invalid/a.json","format":"lunatv"}"#,
+            r#"{"name":"plus2","url":"https://p2.invalid/a.json","format":"lunatv","subtract":"base"}"#,
+        ] {
+            let response = app.clone().oneshot(post(body)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/v1/seeds/base")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(body_text(response).await.contains("plus2"));
+        // A DB override of the referenced config seed "cfg" can be
+        // deleted: the config seed remains, so "plus" still resolves.
+        let response = app
+            .clone()
+            .oneshot(post(
+                r#"{"name":"cfg","url":"https://cfg2.invalid/x.json","format":"lunatv"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/v1/seeds/cfg")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // Removing the referrer first unblocks the delete.
+        for name in ["plus2", "base"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::delete(format!("/api/v1/seeds/{name}"))
+                        .header(header::AUTHORIZATION, &auth)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn subscription_scope_isolation_and_etag() {
         let (state, family, adult) = fixture(true);
         let app = public_router(state);
@@ -1301,6 +1451,39 @@ mod tests {
             headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
+        // CSP carries a per-request nonce matching the HTML, and no
+        // 'unsafe-inline' for scripts.
+        let csp = headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(!csp.contains("unsafe-inline"), "{csp}");
+        let nonce = csp
+            .split("script-src 'nonce-")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .expect("nonce in CSP")
+            .to_owned();
+        assert!(nonce.len() >= 16);
+        let html = body_text(response).await;
+        assert!(html.contains(&format!("nonce=\"{nonce}\"")));
+        assert!(!html.contains("__CSP_NONCE__"));
+        // A second request gets a different nonce.
+        let (state, _f, _a) = fixture(true);
+        let response = admin_router(state)
+            .oneshot(Request::get("/admin").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp2 = response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(!csp2.contains(&nonce), "nonce must rotate per request");
     }
 
     #[tokio::test]

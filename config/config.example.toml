@@ -38,6 +38,9 @@ probe_adult = false
 # url = "https://example.invalid/sources.json"
 # format = "libretv"   # libretv | lunatv | tvbox | plain
 # tier = "non_adult"   # non_adult | adult | mixed | unknown (default unknown)
+# non_adult is a trust declaration: it confirms the same endpoint
+# from mixed/unknown seeds into the family tier. Only use it for
+# seeds you trust to be family-safe.
 #
 # Tier-difference tagging: sources in this seed but not in the subtracted
 # seed are classified adult-only, computed fresh on every pull.

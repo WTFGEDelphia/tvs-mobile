@@ -25,3 +25,13 @@ publish = false
 # workspace release_always=false so tagging waits for release-PR
 # merge instead of happening on every dev push.
 git_only = true
+# Include the library crates' commits in this package's changelog;
+# without it, fixes that only touch adapters/core/etc. are missing
+# from the release notes.
+changelog_include = [
+  "tvs-mobile-adapters",
+  "tvs-mobile-core",
+  "tvs-mobile-probe",
+  "tvs-mobile-server",
+  "tvs-mobile-store",
+]

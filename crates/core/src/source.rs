@@ -2,11 +2,13 @@
 //!
 //! Adult isolation is a type-level guarantee, not a filter that callers
 //! must remember to apply: family subscription renderers accept only
-//! `&[FamilySource]`, and a `FamilySource` can only be obtained from a
-//! [`SourceGroup`] whose strictest effective member status is
-//! [`AdultStatus::NonAdult`]. Group-level construction matters: mirror
-//! variants of one site form a group, and a clean-looking variant must not
-//! carry a mixed group into the family tier.
+//! `&[FamilySource]`, and a `FamilySource` is always a member whose own
+//! effective status is [`AdultStatus::NonAdult`]. Mirror variants of one
+//! site form a group; a group enters the family tier only through such a
+//! member, and any [`AdultStatus::AdultOnly`] member blocks the whole
+//! group. `Mixed`/`Unknown` siblings do not block: the picked endpoint
+//! itself carries positive non-adult evidence and no adult evidence
+//! (cross-seed merging lets adult evidence win for the same endpoint).
 
 /// Adult classification of a source.
 ///
@@ -202,14 +204,25 @@ impl SourceGroup {
             .fold(AdultStatus::NonAdult, AdultStatus::strictest)
     }
 
-    /// The group as family-safe, iff the whole group is confirmed
-    /// non-adult. Isolation is decided here; which variant to serve is
-    /// chosen afterwards per vantage point via [`FamilyGroup::best_by`].
+    /// The group as family-safe, iff it has a confirmed non-adult member
+    /// and no adult-only member. Isolation is decided here; which
+    /// non-adult variant to serve is chosen afterwards per vantage point
+    /// via [`FamilyGroup::best_by`], which never picks a member of any
+    /// other status.
     #[must_use]
     pub fn family(&self) -> Option<FamilyGroup<'_>> {
-        match self.effective_status() {
-            AdultStatus::NonAdult if !self.members.is_empty() => Some(FamilyGroup { group: self }),
-            _ => None,
+        let has_non_adult = self
+            .members
+            .iter()
+            .any(|m| m.effective_status() == AdultStatus::NonAdult);
+        let has_adult = self
+            .members
+            .iter()
+            .any(|m| m.effective_status() == AdultStatus::AdultOnly);
+        if has_non_adult && !has_adult {
+            Some(FamilyGroup { group: self })
+        } else {
+            None
         }
     }
 
@@ -239,10 +252,12 @@ impl<'a> FamilyGroup<'a> {
         self.group.members()
     }
 
-    /// Best variant by score (higher wins; ties keep the first member).
+    /// Best non-adult variant by score (higher wins; ties keep the first
+    /// member). Members of any other status are never picked, however
+    /// high they score.
     ///
     /// # Panics
-    /// Never in practice: construction guarantees a non-empty group.
+    /// Never in practice: construction guarantees a non-adult member.
     #[must_use]
     pub fn best_by(&self, score: impl Fn(&Source) -> i64) -> FamilySource<'a> {
         // rev first: max_by_key returns the last maximum on ties, and
@@ -251,14 +266,16 @@ impl<'a> FamilyGroup<'a> {
             .group
             .members
             .iter()
+            .filter(|source| source.effective_status() == AdultStatus::NonAdult)
             .rev()
             .max_by_key(|source| score(source))
-            .expect("family group is non-empty by construction");
+            .expect("family group has a non-adult member by construction");
         FamilySource { source }
     }
 
-    /// Best variant among members passing `eligible` (e.g. JSON CMS for
-    /// non-`TVBox` clients), ranked by score; ties keep the first.
+    /// Best non-adult variant among members passing `eligible` (e.g.
+    /// JSON CMS for non-`TVBox` clients), ranked by score; ties keep the
+    /// first.
     #[must_use]
     pub fn best_by_where(
         &self,
@@ -268,6 +285,7 @@ impl<'a> FamilyGroup<'a> {
         self.group
             .members
             .iter()
+            .filter(|source| source.effective_status() == AdultStatus::NonAdult)
             .filter(|source| eligible(source))
             .rev()
             .max_by_key(|source| score(source))
@@ -381,16 +399,31 @@ mod tests {
     }
 
     #[test]
-    fn mixed_member_blocks_clean_variant_from_family() {
-        // The best variant looks NonAdult, but a Mixed mirror variant
-        // makes the whole group mixed: no family pick.
+    fn mixed_sibling_does_not_block_clean_variant_from_family() {
+        // The group status stays Mixed (strictest member), but the
+        // confirmed non-adult endpoint itself may serve the family tier;
+        // the mixed variant is never the pick, however it scores.
         let group = SourceGroup::new(vec![
-            source(AdultStatus::NonAdult),
-            source(AdultStatus::Mixed),
+            Source::new("clean", "https://a.invalid/1", AdultStatus::NonAdult),
+            Source::new("mixed", "https://a.invalid/2", AdultStatus::Mixed),
+            Source::new("unknown", "https://a.invalid/3", AdultStatus::Unknown),
         ]);
         assert_eq!(group.effective_status(), AdultStatus::Mixed);
-        assert!(group.family().is_none());
+        let family = group.family().expect("clean member enters family");
+        let pick = family.best_by(|s| if s.name() == "clean" { 1 } else { 100 });
+        assert_eq!(pick.source().name(), "clean");
         assert!(group.adult().is_none());
+    }
+
+    #[test]
+    fn adult_member_blocks_whole_group_from_family() {
+        // Adult evidence anywhere in the group is a hard block, even
+        // with a confirmed non-adult sibling.
+        let group = SourceGroup::new(vec![
+            source(AdultStatus::NonAdult),
+            source(AdultStatus::AdultOnly),
+        ]);
+        assert!(group.family().is_none());
     }
 
     #[test]
@@ -407,11 +440,17 @@ mod tests {
     #[test]
     fn group_status_uses_effective_status() {
         // Raw statuses are all NonAdult; the override makes one Mixed.
-        let mut overridden = source(AdultStatus::NonAdult);
+        // Group status follows the override, and the family pick is the
+        // member that stayed non-adult.
+        let mut overridden = Source::new("flagged", "https://a.invalid/2", AdultStatus::NonAdult);
         overridden.set_manual_override(Some(AdultStatus::Mixed));
-        let group = SourceGroup::new(vec![source(AdultStatus::NonAdult), overridden]);
+        let group = SourceGroup::new(vec![
+            Source::new("clean", "https://a.invalid/1", AdultStatus::NonAdult),
+            overridden,
+        ]);
         assert_eq!(group.effective_status(), AdultStatus::Mixed);
-        assert!(group.family().is_none());
+        let pick = group.family().expect("clean member").best_by(|_| 0);
+        assert_eq!(pick.source().name(), "clean");
     }
 
     #[test]
