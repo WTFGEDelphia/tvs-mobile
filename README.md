@@ -109,7 +109,7 @@ multi-arch GHCR image — see [docs/release.md](docs/release.md).
 tvs-mobile（tv-mobile-source）是自托管的影视源聚合服务：拉取部署者自备的
 源清单，解析去重、成人源单独标签、测活测速，输出供 LibreTV 与 TVBox 系
 客户端（映匣等）使用的在线订阅。仓库零默认种子，成人档默认关闭，家庭档
-只含确认非成人的源。最新版见 Releases，提供五平台二进制与多架构 Docker 镜像
+只含确认非成人的源。最新版见 [Releases](https://github.com/WTFGEDelphia/tvs-mobile/releases)，提供五平台二进制与多架构 Docker 镜像
 `ghcr.io/wtfgedelphia/tvs-mobile:0.1.5`；日常开发在 `dev` 分支，每次发版后
 squash 晋升到 `main`。快速上手见上文 Quick start，部署细节见
 [docs/serve.md](docs/serve.md)。
