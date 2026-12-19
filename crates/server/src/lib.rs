@@ -403,21 +403,27 @@ async fn subscription(
 }
 
 async fn admin_page() -> Response {
+    // Per-request nonce: the page is one embedded file with inline
+    // script/style, and the admin surface is reachable through the
+    // reverse proxy, so 'unsafe-inline' is not good enough. The
+    // nonce is substituted into the script/style tags; there are no
+    // inline style attributes or event handlers.
+    let nonce = random_hex(16).unwrap_or_else(|_| "static-fallback".to_owned());
+    let html = include_str!("admin.html").replace("__CSP_NONCE__", &nonce);
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; \
+         style-src 'nonce-{nonce}'; connect-src 'self'; \
+         img-src 'self' data:; base-uri 'none'; form-action 'self'; \
+         frame-ancestors 'none'"
+    );
     (
         [
-            (
-                header::CONTENT_SECURITY_POLICY,
-                // The page is one embedded file with inline script and
-                // style; everything else is locked down.
-                "default-src 'none'; script-src 'unsafe-inline'; \
-                 style-src 'unsafe-inline'; connect-src 'self'; \
-                 img-src data:; base-uri 'none'; form-action 'self'; \
-                 frame-ancestors 'none'",
-            ),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, csp),
+            (header::X_FRAME_OPTIONS, "DENY".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
-        Html(include_str!("admin.html")),
+        Html(html),
     )
         .into_response()
 }
@@ -819,15 +825,25 @@ async fn delete_seed(
     if let Err(response) = require_auth(&state, &headers, true) {
         return response;
     }
-    let referrers = subtract_referrers(&state, &name);
-    if !referrers.is_empty() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            &format!(
-                "seed is referenced by subtract of {}; remove that reference first",
-                referrers.join(", ")
-            ),
-        );
+    // Deleting a DB seed that shadows a config seed of the same name
+    // leaves the config seed in place, so subtract references to the
+    // name still resolve; only guard names with no config fallback.
+    let has_config_fallback = state
+        .settings
+        .config_seeds
+        .iter()
+        .any(|seed| seed.name == name);
+    if !has_config_fallback {
+        let referrers = subtract_referrers(&state, &name);
+        if !referrers.is_empty() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "seed is referenced by subtract of {}; remove that reference first",
+                    referrers.join(", ")
+                ),
+            );
+        }
     }
     match state.store.delete_seed(&name) {
         Ok(true) => Json(json!({ "deleted": true })).into_response(),
@@ -1200,6 +1216,27 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(body_text(response).await.contains("plus2"));
+        // A DB override of the referenced config seed "cfg" can be
+        // deleted: the config seed remains, so "plus" still resolves.
+        let response = app
+            .clone()
+            .oneshot(post(
+                r#"{"name":"cfg","url":"https://cfg2.invalid/x.json","format":"lunatv"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/v1/seeds/cfg")
+                    .header(header::AUTHORIZATION, &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         // Removing the referrer first unblocks the delete.
         for name in ["plus2", "base"] {
             let response = app
@@ -1403,6 +1440,39 @@ mod tests {
             headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
         );
+        // CSP carries a per-request nonce matching the HTML, and no
+        // 'unsafe-inline' for scripts.
+        let csp = headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(!csp.contains("unsafe-inline"), "{csp}");
+        let nonce = csp
+            .split("script-src 'nonce-")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .expect("nonce in CSP")
+            .to_owned();
+        assert!(nonce.len() >= 16);
+        let html = body_text(response).await;
+        assert!(html.contains(&format!("nonce=\"{nonce}\"")));
+        assert!(!html.contains("__CSP_NONCE__"));
+        // A second request gets a different nonce.
+        let (state, _f, _a) = fixture(true);
+        let response = admin_router(state)
+            .oneshot(Request::get("/admin").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp2 = response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(!csp2.contains(&nonce), "nonce must rotate per request");
     }
 
     #[tokio::test]

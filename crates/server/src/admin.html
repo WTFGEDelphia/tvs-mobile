@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tvs-mobile 管理</title>
-<script>
+<script nonce="__CSP_NONCE__">
 // Apply the saved theme before first paint to avoid a flash.
 try {
   const t = localStorage.getItem("tvs_theme");
   if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
 } catch (e) { /* storage unavailable: follow system */ }
 </script>
-<style>
+<style nonce="__CSP_NONCE__">
 :root{
   --bg:#f6f7f9; --surface:#ffffff; --surface2:#eef0f3; --text:#1a1d21;
   --muted:#5b6470; --border:#d9dde3; --accent:#2563eb; --on-accent:#ffffff;
@@ -46,6 +46,7 @@ h2{font-size:1rem;margin:0 0 .75rem}
 section{background:var(--surface);border:1px solid var(--border);border-radius:12px;
   padding:1rem;margin:1rem 0}
 .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.seed-form{margin-top:.8rem}
 button{cursor:pointer;border:1px solid var(--border);background:var(--surface);
   color:var(--text);border-radius:8px;padding:.45rem .9rem;font-size:.9rem}
 button.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
@@ -158,7 +159,7 @@ td{padding:.45rem .5rem;border-bottom:1px solid var(--border);vertical-align:top
   <p class="muted">config 种子改配置文件；管理面添加的（db）同名覆盖 config。添加/删除后点「立即刷新」生效。</p>
   <table><thead><tr><th>名称</th><th class="api-col">URL</th><th>格式</th><th>分档</th><th>subtract</th><th>来源</th><th></th></tr></thead>
   <tbody id="seeds"></tbody></table>
-  <div class="row" style="margin-top:.8rem">
+  <div class="row seed-form">
     <input id="seed-name" placeholder="名称" size="18">
     <input id="seed-url" placeholder="https://…/sources.json" size="44">
     <select id="seed-format" aria-label="格式">
@@ -197,7 +198,7 @@ td{padding:.45rem .5rem;border-bottom:1px solid var(--border);vertical-align:top
 </div>
 </div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 "use strict";
 let csrf = sessionStorage.getItem("tvs_csrf") || "";
 const $ = id => document.getElementById(id);
