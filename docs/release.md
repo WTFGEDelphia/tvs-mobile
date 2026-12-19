@@ -28,6 +28,21 @@ GitHub attestation）+ GHCR 多架构镜像
    `docker run` 起服务且 HEALTHCHECK 转 healthy。
 6. 核对通过后开 dev→main PR squash 晋升，再 merge 回 `dev`。
 
+## 文档同步（每次发版必查）
+
+发版不只是打 tag。合并 release PR 前逐项核对，文档与新版本一致
+才合并（2026-12-19 fei 定版，此前 README 曾停在 v0.1.0 数版）：
+
+- `README.md`：最新版指向、Quick start 的 docker 镜像 tag、
+  功能/规则说明（分组、成人隔离、种子管理等行为变化）、
+  Acknowledgements 源项目清单有无增减。
+- `CHANGELOG.md`：本版条目齐全（纯 library crate 提交靠
+  `changelog_include` 收录，漏记时手动补 Added/Fixed）。
+- `docs/serve.md` / `config/config.example.toml`：新配置项、
+  默认值、部署形态变化同步。
+- GitHub Release 正文：有行为回退或不兼容时加升级提示
+  （如 v0.1.4 的家庭档隔离警告）。
+
 干跑（不发版）：`dist plan` 本地看产物清单；
 `docker.yml` 手动 dispatch 只 build 不 push；
 `release.yml` 的 PR 模式为 skip，靠本地 `dist plan` +
