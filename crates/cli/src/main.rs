@@ -256,7 +256,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
     let adult = groups.iter().filter(|g| g.adult().is_some()).count();
     let unknown = groups
         .iter()
-        .filter(|g| g.effective_status() == AdultStatus::Unknown)
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Unknown)
         .count();
     println!(
         "aggregated {} groups: {family} family, {adult} adult, {unknown} unknown (held for review)",
@@ -363,12 +363,27 @@ fn probe_target_urls(config: &Config, groups: &[SourceGroup]) -> Vec<String> {
     let probe_adult = config.adult.enabled && config.probe.probe_adult;
     groups
         .iter()
-        .filter(|g| match g.effective_status() {
-            AdultStatus::NonAdult => true,
-            AdultStatus::AdultOnly | AdultStatus::Mixed => probe_adult,
-            AdultStatus::Unknown => false,
+        .flat_map(|g| {
+            // Family-serving members are always probed, including the
+            // non-adult member of a mixed/unknown group; its siblings
+            // are only fetched under the adult-probing opt-in.
+            let family_member = |m: &tvs_mobile_core::Source| {
+                g.family().is_some()
+                    && m.effective_status() == tvs_mobile_core::AdultStatus::NonAdult
+            };
+            g.members()
+                .iter()
+                .filter(move |m| {
+                    family_member(m)
+                        || (probe_adult
+                            && matches!(
+                                g.effective_status(),
+                                AdultStatus::AdultOnly | AdultStatus::Mixed
+                            ))
+                })
+                .map(|m| m.api_url().to_owned())
+                .collect::<Vec<_>>()
         })
-        .flat_map(|g| g.members().iter().map(|m| m.api_url().to_owned()))
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
         .collect()
@@ -728,11 +743,11 @@ async fn do_refresh(
     let adult = groups.iter().filter(|g| g.adult().is_some()).count();
     let mixed = groups
         .iter()
-        .filter(|g| g.effective_status() == AdultStatus::Mixed)
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Mixed)
         .count();
     let unknown = groups
         .iter()
-        .filter(|g| g.effective_status() == AdultStatus::Unknown)
+        .filter(|g| g.family().is_none() && g.effective_status() == AdultStatus::Unknown)
         .count();
     let detail = format!(
         "{} groups ({family} family, {adult} adult, {mixed} mixed, {unknown} unknown){probe_detail}",

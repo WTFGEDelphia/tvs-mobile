@@ -108,41 +108,48 @@ fn entries<'a, S: std::hash::BuildHasher>(
                     });
                 }
             }
-            Scope::All => match group.effective_status() {
-                AdultStatus::NonAdult => {
-                    if let Some(pick) = group.family().and_then(|g| g.best_by_where(eligible, rank))
-                    {
-                        out.push(Entry {
-                            source: pick.source(),
-                            adult: false,
-                        });
+            Scope::All => {
+                // A group with a confirmed non-adult member (and no
+                // adult member) serves that member unmarked, exactly as
+                // in the family scope; only groups without one fall
+                // through to the adult/mixed arms.
+                if let Some(pick) = group.family().and_then(|g| g.best_by_where(eligible, rank)) {
+                    out.push(Entry {
+                        source: pick.source(),
+                        adult: false,
+                    });
+                } else {
+                    match group.effective_status() {
+                        AdultStatus::AdultOnly => {
+                            if let Some(pick) =
+                                group.adult().and_then(|g| g.best_by_where(eligible, rank))
+                            {
+                                out.push(Entry {
+                                    source: pick.source(),
+                                    adult: true,
+                                });
+                            }
+                        }
+                        AdultStatus::Mixed => {
+                            if let Some(source) = group
+                                .members()
+                                .iter()
+                                .filter(|s| eligible(s))
+                                .rev()
+                                .max_by_key(|s| rank(s))
+                            {
+                                out.push(Entry {
+                                    source,
+                                    adult: true,
+                                });
+                            }
+                        }
+                        // Non-adult/unknown groups with no eligible
+                        // family member serve nothing here.
+                        AdultStatus::NonAdult | AdultStatus::Unknown => {}
                     }
                 }
-                AdultStatus::AdultOnly => {
-                    if let Some(pick) = group.adult().and_then(|g| g.best_by_where(eligible, rank))
-                    {
-                        out.push(Entry {
-                            source: pick.source(),
-                            adult: true,
-                        });
-                    }
-                }
-                AdultStatus::Mixed => {
-                    if let Some(source) = group
-                        .members()
-                        .iter()
-                        .filter(|s| eligible(s))
-                        .rev()
-                        .max_by_key(|s| rank(s))
-                    {
-                        out.push(Entry {
-                            source,
-                            adult: true,
-                        });
-                    }
-                }
-                AdultStatus::Unknown => {}
-            },
+            }
         }
     }
     // Probed-dead sources (score at the unreachable floor) are dropped
@@ -204,8 +211,12 @@ pub fn render_filtered<S: std::hash::BuildHasher>(
                 .iter()
                 .take(100)
                 .map(|e| {
+                    // LibreTV's subscription format keys the endpoint
+                    // as `url`; `api` is kept for importers that read
+                    // the LunaTV-style field.
                     json!({
                         "name": e.source.name(),
+                        "url": e.source.api_url(),
                         "api": e.source.api_url(),
                         "isAdult": e.adult,
                     })
