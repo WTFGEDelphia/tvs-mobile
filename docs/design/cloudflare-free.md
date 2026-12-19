@@ -117,8 +117,7 @@ meta 缺失或读取失败时默认拒绝 adult/all（fail closed）。
   鉴权用 `TVS_ADMIN_TOKEN` Worker Secret，Bearer 头；不做 cookie
   session（免费档管理面低频使用，Bearer 足够，省 CSRF 面）。
   登录限速用 Workers Rate Limiting binding（period=60，按节点
-  近似计数，5 次/60 秒/IP 对齐 serve；只对鉴权失败计数，
-  key 用 cf-connecting-ip；
+  近似计数，5 次/60 秒/IP 对齐 serve；key 用 cf-connecting-ip；
   binding 无只查不计数，对所有 admin 请求计数）；WAF 免费档只有 1 条规则
   且周期/封禁固定 10 秒、表达式仅 Path，不够用。
 - 管理页：复用现有 admin.html 的 token/状态部分做静态页
@@ -230,14 +229,18 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
   `deploy/cloudflare/` 模板（Worker TS + workflow），不进 Cargo
   workspace、不进二进制、不影响现有 CI 必过检查。
 - 实施在 cf-free 分支，完成后合并回 dev 并删分支，随正常发版
-  交付；部署仓 `VERSION` pin 主项目版本号，自动升级跟主线
-  Release，meta 带 version。形态区分靠 README/Release notes
+  交付；部署仓 `VERSION` pin 主项目版本号，升级默认人工合并
+  PR（§5/指南），meta 带 version 与 schema 版本。形态区分靠 README/Release notes
   标注，不靠版本号。
-- Worker 模板热修而主项目未发版时，直接改模板文件随 dev 提交，
-  部署者同步文件即可，不打 tag。
+- 部署者只从 `VERSION` 对应的 tag 同步 `deploy/cloudflare/`，
+  不从 dev 同步（dev 的 Worker 可能比 pin 的二进制新，触发
+  schema 闸门 fail-closed 或把未发版代码带进生产）；Worker
+  热修走 patch 版本发布，与二进制同版。
 - 升级默认 pin 版本 + 每周 PR 人工合并（成人隔离硬约束：
   逻辑回退不让 job 失败，自动跟随会把回退上线）；自动模式
-  须满足发布满 7 天 + 未标记回退。刷新 job `contents: read`，
+  须满足发布满 7 天 + 未标记回退（机器可读依据：Release 正文
+  约定标记串 `<!-- tvs:rollback -->`，自动模式脚本查此串；
+  维护者标记回退时在该版 Release 正文加入）。刷新 job `contents: read`，
   回写 VERSION 的 job 单独 write 且不挂 Secrets。
 - meta 带 schema 版本，Worker 不认识即拒绝（fail closed）；
   D1 schema 用 wrangler d1 migrations 管理。

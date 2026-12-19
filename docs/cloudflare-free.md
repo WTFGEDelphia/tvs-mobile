@@ -118,7 +118,11 @@ npx wrangler deploy
      关闭后下轮刷新自动清理 KV 残留且 Worker 侧闸门拒绝。
    - 种子 tier/subtract 规则与自托管完全一致；`non_adult` 是
      信任声明，见 README 分组规则。
-5. 手动触发一次：Actions → refresh → Run workflow。
+5. 部署仓 Settings → Actions → General → Workflow permissions
+   开启 **Allow GitHub Actions to create and approve pull
+   requests**（默认关闭；每周升级 PR 由 GITHUB_TOKEN 创建，
+   不开则开不了 PR）。
+6. 手动触发一次：Actions → refresh → Run workflow。
    日志只应出现聚合计数；种子 URL 经 `--quiet-seeds` 脱敏 +
    `::add-mask::` 兜底，不应出现在日志中——首次运行请人工核查。
 
@@ -157,7 +161,7 @@ concurrency: refresh
    各一份，含 -fast 时另有子集；首版关探活无 -fast）。
 4. 吊销：管理页吊销即软吊销（revoked_at），立即生效。
 
-## 5. 版本升级（自动）
+## 5. 版本升级
 
 两种模式，部署仓 `VERSION` 文件控制：
 
@@ -172,7 +176,8 @@ concurrency: refresh
 **模式二（可选）：自动跟随最新版**
 refresh 每轮查最新 Release，有新版自动升级并回写 `VERSION`。
 仅在同时满足两条件时启用：Release 发布满 7 天才升；该版本
-未被标记回退（Release notes 无升级警告）。风险自担：逻辑
+未被标记回退（Release 正文不含约定标记串
+`<!-- tvs:rollback -->`，脚本据此判断）。风险自担：逻辑
 回退仍可能自动上线，config 格式变更则 job 失败、旧文档保留。
 
 权限拆分（两模式通用）：刷新 job 只给 `contents: read`
@@ -186,10 +191,12 @@ Worker 升级执行。版本错位防护：meta 带 schema 版本，Worker
 遇到不认识的版本拒绝服务（fail closed），二进制与 Worker
 必须同版升级。
 
-Worker 本身升级：项目发版说明标注 Worker 有变更时，在部署仓
-同步 `deploy/cloudflare/worker/` 后 `npx wrangler deploy`；
-或给部署仓加 workflow 在 VERSION 变化时自动 wrangler deploy
-（需额外 CF API token 权限 Workers Scripts Edit，模板可选段）。
+Worker 本身升级：只从 `VERSION` 对应的 tag 同步
+`deploy/cloudflare/`（不从 dev 同步，防版本错位触发 schema
+闸门或带入未发版代码），同步后 `npx wrangler deploy` 并跑
+`wrangler d1 migrations apply`；或给部署仓加 workflow 在
+VERSION 变化时自动 wrangler deploy（需额外 CF API token
+权限 Workers Scripts Edit，模板可选段）。
 
 ## 6. 日常运维
 
