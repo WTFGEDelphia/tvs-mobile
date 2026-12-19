@@ -21,6 +21,8 @@ CPU 远低于 10ms，全部落在免费额度内。
 **前提条件**：需要一个托管在 Cloudflare 的自有域名。
 `*.workers.dev` 在中国大陆被 DNS 污染 + SNI 阻断（2026-12 实测），
 国内客户端拉不到订阅；Custom Domain 是必需步骤，不是可选项。
+注意：自有域名只是改善国内访问，CF 国内线路仍可能慢，
+部署文档须说明。
 （`*.pages.dev` 同样被墙，Pages 变体因此不做，见 §7.4。）
 
 ```
@@ -34,7 +36,7 @@ CPU 远低于 10ms，全部落在免费额度内。
                               │ KV（免费 1GB，写 1000 次/天，免绑卡）
 ┌─ Cloudflare Workers Free ───▼──────────────────────────────┐
 │  Worker（TypeScript，约 150 行）                             │
-│  GET /healthz            → meta.json 摘要                   │
+│  GET /healthz            → meta 摘要                   │
 │  GET /s/<token>/sub/<client>/<scope>[-fast].<ext>           │
 │       → 查 D1 token 表验 scope → KV 取文档 → ETag/304      │
 │  /admin（静态页）+ /api/v1/*（token 管理，admin 鉴权）       │
@@ -42,9 +44,10 @@ CPU 远低于 10ms，全部落在免费额度内。
 └────────────────────────────────────────────────────────────┘
 ```
 
-与现有形态的关系：新增**第三种部署形态**，不改 core/adapters/probe/
-store/server 任何逻辑。export 已是现成命令；新增物只有 Worker 代码、
-Actions workflow 模板与部署文档。Docker/二进制自托管形态不变。
+与现有形态的关系：新增**第三种部署形态**。不改 serve 形态的任何
+行为；新增的 export 开关（`--quiet-seeds`、后续 `--probe-no-drop`）
+默认关闭，自托管路径零影响。新增物为 Worker 代码、Actions workflow
+模板与部署文档。
 
 ## 3. 组件设计
 
@@ -55,8 +58,7 @@ Actions workflow 模板与部署文档。Docker/二进制自托管形态不变�
   一轮约 2 分钟、每天 4 轮 ≈ 240 分钟/月。
 - 种子配置整份存 Actions Secret `TVS_CONFIG_TOML`，运行时写临时文件，
   用后即弃；日志只打印聚合计数（export 现有输出），不打印种子 URL
-  ——需核查 export 的 warning 是否带 URL，带则在模板里过滤或给 export
-  加 `--quiet-seeds` 选项（见 §7 待决）。
+  ——export 日志脱敏（`--quiet-seeds`）为必需项，见 §7.1。
 - 二进制来源：下载 GitHub Release 的 linux x86_64 资产，校验
   sha256 并 `gh attestation verify`（sha256 与资产同源，防护
   有限；attestation 为独立签名链）。模板 pin 版本，升级改一行；
@@ -83,7 +85,8 @@ meta                                 # workflow 生成（export 不产）：
 前缀全部 key，删除本轮 out 目录中不存在的（不在 YAML 里照抄
 `stale_documents` 清单，防与代码漂移）；删除失败 job 必须失败
 （不得静默留残留成人文档）。双保险：Worker 按 meta 的
-`adult_enabled` 拒绝 adult/all 请求（404），不依赖清理成功。
+`adult_enabled` 拒绝 adult/all 请求（404），不依赖清理成功；
+meta 缺失或读取失败时默认拒绝 adult/all（fail closed）。
 上传非原子：一轮中途失败会新旧混用，每份文档自成一体，
 不影响成人隔离。
 
@@ -91,7 +94,7 @@ meta                                 # workflow 生成（export 不产）：
 
 路由与 serve 公开面完全一致，客户端无感知：
 
-- `GET /healthz`：读 meta.json 返回 `{status, groups, snapshot_at}`。
+- `GET /healthz`：读 meta 返回 `{status, groups, snapshot_at}`。
 - `GET /s/<token>/sub/<client>/<scope>[-fast].<ext>`：
   先验 token（D1 按 SHA-256 哈希查，scope 精确匹配，family token
   取不了 adult/all），无效一律 401；再取 KV 文档，缺失 404；
@@ -114,11 +117,13 @@ meta                                 # workflow 生成（export 不产）：
   鉴权用 `TVS_ADMIN_TOKEN` Worker Secret，Bearer 头；不做 cookie
   session（免费档管理面低频使用，Bearer 足够，省 CSRF 面）。
   登录限速用 Workers Rate Limiting binding（period=60，按节点
-  近似计数，5 次/60 秒/IP 对齐 serve）；WAF 免费档只有 1 条规则
+  近似计数，5 次/60 秒/IP 对齐 serve；只对鉴权失败计数，
+  key 用 cf-connecting-ip）；WAF 免费档只有 1 条规则
   且周期/封禁固定 10 秒、表达式仅 Path，不够用。
 - 管理页：复用现有 admin.html 的 token/状态部分做静态页
   （Workers Static Assets；静态资源不经 Worker，CSP nonce 做不到，
-  改无内联脚本 + 固定 hash 的 CSP；admin token 只存
+  改无内联脚本（现有内联脚本拆外部文件）+ `_headers` 下发
+  固定 hash 的 CSP；admin token 只存
   sessionStorage，关页即失效），种子管理与
   override 页**不提供**：
   种子改 Actions Secret，override 暂不支持（见 §6 取舍）。
@@ -131,9 +136,9 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
 （rank ≤ -500,000），含 family 主订阅。国内源站拒绝境外 IP 或超时
 即被判 dead，从主订阅消失——家庭档会缩水甚至误删可用源。
 
-定版：CF 形态**默认关闭探活**（config 模板 `probe.enabled=false`，
-不出 -fast 文档）；或实现 export 开关 `--probe-no-drop`（只测速
-分档、不剔除 dead）后再允许开启。二选一由维护者拍板，默认前者。
+定版：CF 形态**首版默认关闭探活**（config 模板
+`probe.enabled=false`，不出 -fast 文档）；`--probe-no-drop`
+（只测速分档、不剔除 dead）留后续版本再允许开启。
 文档须明示此取舍，不得只写「-fast 口径不同」。
 
 ## 4. 免费额度核算（个人规模）
@@ -166,7 +171,7 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
 ## 6. 取舍（相对自托管 serve）
 
 - 无种子管理 UI、无 override、无手动刷新按钮（可手动 dispatch
-  workflow 代替）、无源列表浏览（meta.json 只有计数）。
+  workflow 代替）、无源列表浏览（meta 只有计数）。
   ——定位是「配好就忘」的零成本形态，精细管理仍用自托管。
 - 刷新周期受 Actions cron 延迟影响（分钟级），最短 5 分钟间隔。
 - 探活 vantage 为 github，见 §3.5。
@@ -188,8 +193,8 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
    种子私用）。
 5. Worker 语言：**已定 TypeScript**，仓库内
    `deploy/cloudflare/worker/` 独立目录，不进 workspace。
-6. 探活策略（§3.5）：默认关 vs 实现 `--probe-no-drop` 后开启，
-   待维护者拍板。
+6. 探活策略（§3.5）：**已定**首版默认关闭探活；
+   `--probe-no-drop` 留后续版本（§8.7）。
 
 ## 8. 实施计划（审核通过后）
 
@@ -198,13 +203,17 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
    D1 schema + admin 静态页（裁剪版）+ refresh.yml 模板。
 3. 本地验证：wrangler dev + 本地 KV/D1 模拟，token scope/401/404/
    304 用例；Actions 模板在测试私有仓实跑一轮。
-4. 真实部署验证（维护者 CF 账号）：签发 token、映匣/ltv 导入、
-   成人关 404、吊销即时生效。
+4. 真实部署验证（维护者 CF 账号）：Custom Domain 绑定、签发
+   token、映匣/ltv 导入、**国内网络拉取订阅**、成人关 404、
+   吊销即时生效。
 5. 文档：`docs/cloudflare-free.md` 部署指南（建仓、Secrets、KV/D1
-   创建、WAF 限速、日志关闭）；README 部署形态加一行。
+   创建、Custom Domain 绑定、Rate Limiting binding、日志关闭）；
+   README 部署形态加一行。
 6. 按发版清单同步文档，随下一版发布；分支合并回 dev。
+7. （可选，后续版本）export `--probe-no-drop`：只测速分档、
+   不剔除 dead，允许 CF 形态开启探活出 -fast。
 
 ## 9. 不做的事
 
-- 不做纯 Workers 刷新（§1）、不做 Pages 变体（除非 §7.4 拍板）、
-  不改现有 serve/store/server、不引入新 Rust 依赖。
+- 不做纯 Workers 刷新（§1）、不做 Pages 变体（§7.4 已定）、
+  不改 serve 形态行为、不引入新 Rust 依赖。
