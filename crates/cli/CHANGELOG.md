@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.4...v0.1.5) - 2026-12-19
+
+### Fixed
+
+- *(core)* mixed siblings block family group, unknown siblings allowed
+
 ### Fixed
 
 - *(core)* family grouping tightened: mixed siblings block the whole group again, unknown siblings still allowed
