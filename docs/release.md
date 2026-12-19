@@ -52,8 +52,8 @@ GitHub attestation）+ GHCR 多架构镜像
 crate 打包文件变化时开 release PR，`changelog_include` 也只
 接受包名——只改 deploy/ 不会开 PR、不会打 tag。Worker 热修
 走 patch 版时优先用省事办法：给 `crates/cli` 顺带一个真实
-改动（如更新模板版本常量 `DEPLOY_TEMPLATE_VERSION`，与
-deploy/ 模板版本对应），用 `fix:` 提交——release-plz 照常
+改动（如递增模板版本常量 `DEPLOY_TEMPLATE_VERSION`——它即
+meta 的 schema 版本，唯一版本号，Worker 模板同步同值），用 `fix:` 提交——release-plz 照常
 开 release PR、bump 版本、打 tag，避开手动 tag 与改 lock。
 
 手动 bump 为兜底：

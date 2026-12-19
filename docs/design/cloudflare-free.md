@@ -243,6 +243,10 @@ runner 在 GitHub 机房（美/欧），`vantage = "github"`。影响不止测�
   维护者标记回退时在该版 Release 正文加入）。刷新 job `contents: read`，
   回写 VERSION 的 job 单独 write 且不挂 Secrets。
 - meta 带 schema 版本，Worker 不认识即拒绝（fail closed）；
+  版本号只有一个：cli 里 `DEPLOY_TEMPLATE_VERSION`（整数）
+  即 meta 的 schema 版本，export 写入 meta，Worker 模板内
+  写死同一值比对；模板有不兼容变更时递增它并同步 Worker，
+  不另设第二个版本号。
   D1 schema 用 wrangler d1 migrations 管理。
 - 模板目录保持自包含（自己的 package.json/wrangler 配置），
   TS 检查为可选 CI，不污染 Rust 流水线。
