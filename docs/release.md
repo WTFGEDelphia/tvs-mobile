@@ -41,7 +41,25 @@ GitHub attestation）+ GHCR 多架构镜像
 - `docs/serve.md` / `config/config.example.toml`：新配置项、
   默认值、部署形态变化同步。
 - GitHub Release 正文：有行为回退或不兼容时加升级提示
-  （如 v0.1.4 的家庭档隔离警告）。
+  （如 v0.1.4 的家庭档隔离警告），并由维护者在标记回退时
+  手动在该版 Release 正文加入机器可读标记串
+  `<!-- tvs:rollback -->`（CF 免费档自动升级模式据此跳过
+  该版本；v0.1.4 已补）。
+
+## 仅 deploy/ 变更的 patch 发版（手动 bump）
+
+`deploy/`（CF Worker/模板）不属于任何 crate，release-plz 只在
+crate 打包文件变化时开 release PR，`changelog_include` 也只
+接受包名——只改 deploy/ 不会开 PR、不会打 tag。Worker 热修
+走 patch 版时手动 bump：
+
+1. dev 上改 workspace 版本（根 `Cargo.toml`）为下一 patch，
+   CHANGELOG 补条目，PR 合并。
+2. 在合并提交上手动打 `v<version>` tag 并推送（用有权限的
+   token，勿用默认 GITHUB_TOKEN，否则不触发下游 workflow）。
+3. tag 触发 dist + docker，核对资产后照常 dev→main 晋升。
+   注意 release-plz 的 tag 门控只管它自己的打 tag 行为，
+   手动 tag 不受影响；下一轮 release-plz 以新 tag 为基线。
 
 干跑（不发版）：`dist plan` 本地看产物清单；
 `docker.yml` 手动 dispatch 只 build 不 push；
