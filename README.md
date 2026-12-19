@@ -118,15 +118,14 @@ squash 晋升到 `main`。快速上手见上文 Quick start，部署细节见
 
 tvs-mobile ships with zero default seeds; deployers supply their own.
 The following open-source projects publish source lists in formats
-tvs-mobile parses and aggregates (LibreTV / LunaTV / TVBox), and a
-reference deployment is verified against them — thanks to their
-maintainers for keeping the lists updated:
+tvs-mobile is compatible with (LibreTV / LunaTV / TVBox) — thanks to
+their maintainers for keeping the lists updated:
 
-- [hafrey1/LunaTV-config](https://github.com/hafrey1/LunaTV-config) — tiered LunaTV lists (family / plus-adult), the tier-difference adult-tagging pattern
-- [smallmain/moontv-aggr-config](https://github.com/smallmain/moontv-aggr-config) — aggregated LunaTV lists with plus18 tiers
+- [hafrey1/LunaTV-config](https://github.com/hafrey1/LunaTV-config) — LunaTV source lists
+- [smallmain/moontv-aggr-config](https://github.com/smallmain/moontv-aggr-config) — aggregated LunaTV source lists
 - [DaLongZhuaZi/moontv-config](https://github.com/DaLongZhuaZi/moontv-config) — merged LunaTV config
 - [heardic/MoonTV-config](https://github.com/heardic/MoonTV-config) — LunaTV config
-- [shijianus/moontv-source](https://github.com/shijianus/moontv-source) — LunaTV config with per-source `is_adult` marks
+- [shijianus/moontv-source](https://github.com/shijianus/moontv-source) — LunaTV source list
 - [looomix/TVbox-Configs](https://github.com/looomix/TVbox-Configs) — weekly-probed source lists
 - [erxuw196/libretv-sources](https://github.com/erxuw196/libretv-sources) — auto-updated LibreTV source list
 - [haojun19980728-prog/libretv-source-list](https://github.com/haojun19980728-prog/libretv-source-list) — LibreTV source list
