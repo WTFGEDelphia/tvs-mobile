@@ -51,12 +51,21 @@ GitHub attestation）+ GHCR 多架构镜像
 `deploy/`（CF Worker/模板）不属于任何 crate，release-plz 只在
 crate 打包文件变化时开 release PR，`changelog_include` 也只
 接受包名——只改 deploy/ 不会开 PR、不会打 tag。Worker 热修
-走 patch 版时手动 bump：
+走 patch 版时优先用省事办法：给 `crates/cli` 顺带一个真实
+改动（如更新模板版本常量 `DEPLOY_TEMPLATE_VERSION`，与
+deploy/ 模板版本对应），用 `fix:` 提交——release-plz 照常
+开 release PR、bump 版本、打 tag，避开手动 tag 与改 lock。
+
+手动 bump 为兜底：
 
 1. dev 上改 workspace 版本（根 `Cargo.toml`）为下一 patch，
-   CHANGELOG 补条目，PR 合并。
+   跑 `cargo update -w` 同步 `Cargo.lock` 并一并提交
+   （CI 全 `--locked`，只改 Cargo.toml 会让 clippy/test
+   直接失败），CHANGELOG 补条目，PR 合并。
 2. 在合并提交上手动打 `v<version>` tag 并推送（用有权限的
    token，勿用默认 GITHUB_TOKEN，否则不触发下游 workflow）。
+   窗口期提醒：bump 合并到推 tag 之间 release-plz 可能自己
+   开出 release PR（未实测），推 tag 前先看一眼，有则关掉。
 3. tag 触发 dist + docker，核对资产后照常 dev→main 晋升。
    注意 release-plz 的 tag 门控只管它自己的打 tag 行为，
    手动 tag 不受影响；下一轮 release-plz 以新 tag 为基线。
