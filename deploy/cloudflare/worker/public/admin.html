@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tvs-mobile 管理</title>
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<main>
+<h1>tvs-mobile</h1>
+<section id="login">
+<label>管理员 token <input id="admin-token" type="password" autocomplete="off"></label>
+<button id="login-btn">登录</button>
+<p id="login-error" role="alert"></p>
+</section>
+<section id="panel" hidden>
+<p id="status"></p>
+<h2>签发 token</h2>
+<label>scope
+<select id="scope"><option>family</option><option>adult</option><option>all</option></select>
+</label>
+<label>标签 <input id="label"></label>
+<button id="issue-btn">签发</button>
+<pre id="issued"></pre>
+<h2>已有 token</h2>
+<ul id="tokens"></ul>
+<button id="logout-btn">退出</button>
+</section>
+</main>
+<script src="/admin.js"></script>
+</body>
+</html>
