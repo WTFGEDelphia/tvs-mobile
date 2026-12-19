@@ -20,18 +20,18 @@ CPU 远低于 10ms，全部落在免费额度内。
 
 ```
 ┌─ GitHub Actions（私有部署仓，cron 每 6 小时）─────────────┐
-│  secrets: TVS_CONFIG_TOML（种子配置）、CF API token        │
+│  secrets: TVS_CONFIG_TOML（种子配置）、CF KV API token        │
 │  1. 下载 tvs-mobile release 二进制（或 cargo build）        │
 │  2. tvs-mobile export --config config.toml --out out/      │
 │     （拉种子→聚合→成人隔离→探活测速→渲染 12 份文档）       │
-│  3. 上传 out/ 到 R2（S3 API），写 meta.json（时间/计数）    │
+│  3. 上传 out/ 到 Workers KV（CF API），写 meta（时间/计数）  │
 └────────────────────────────────────────────────────────────┘
-                              │ R2（免费 10GB，写 100 万次/月）
+                              │ KV（免费 1GB，写 1000 次/天，免绑卡）
 ┌─ Cloudflare Workers Free ───▼──────────────────────────────┐
 │  Worker（TypeScript，约 150 行）                             │
 │  GET /healthz            → meta.json 摘要                   │
 │  GET /s/<token>/sub/<client>/<scope>[-fast].<ext>           │
-│       → 查 D1 token 表验 scope → R2 取文档 → ETag/304      │
+│       → 查 D1 token 表验 scope → KV 取文档 → ETag/304      │
 │  /admin（静态页）+ /api/v1/*（token 管理，admin 鉴权）       │
 │  D1：tokens 表（哈希、scope、掩码、吊销、last_used）        │
 └────────────────────────────────────────────────────────────┘
@@ -54,13 +54,15 @@ Actions workflow 模板与部署文档。Docker/二进制自托管形态不变�
   加 `--quiet-seeds` 选项（见 §7 待决）。
 - 二进制来源：下载 GitHub Release 的 linux x86_64 资产并校验 sha256
   （模板内 pin 版本，升级改一行）；不现场编译，省分钟数。
-- 上传：R2 S3 兼容 API（aws-cli 或 rclone），凭据为 R2 API token
-  （Object Read & Write，仅限该 bucket），存 Secrets。
-- 全种子失败时 export 返回非零，workflow 失败告警，R2 旧文档不动
+- 上传：CF API 写 KV，凭据为 scoped API token（Workers KV Storage
+  Edit，仅限该 namespace），存 Secrets。选 KV 不选 R2：R2 启用须绑
+  支付方式且超额直接扣款，KV 免费档免绑卡；代价是最终一致
+  （传播约 60 秒），6 小时刷新周期下无碍，成人档关闭删文档亦然。
+- 全种子失败时 export 返回非零，workflow 失败告警，KV 旧文档不动
   （与 serve「全失败保留旧快照」语义一致）。
 - cron 用非整点分钟（如 `17 */6 * * *`）避开高峰延迟；延迟几分钟无碍。
 
-### 3.2 R2 文档布局
+### 3.2 KV 文档布局
 
 ```
 docs/<client>-<scope>[-fast].<ext>   # 与 export 输出同名，12 份以内
@@ -68,10 +70,9 @@ meta.json                            # {generated_at, groups, family,
                                      #  adult, unknown, version}
 ```
 
-成人档关闭时 export 不产 adult/all 文档，上传步骤须**删除** R2 中对应
-残留对象（复用 `stale_documents` 的清单语义：模板按 meta 对比或
-`aws s3 sync --delete` 同步整个 docs/ 前缀）。Worker 对不存在的文档
-返回 404，与 serve 成人关 404 一致。
+成人档关闭时 export 不产 adult/all 文档，上传步骤须**删除** KV 中对应
+残留 key（复用 `stale_documents` 的清单语义，模板逐 key DELETE）。
+Worker 对不存在的文档返回 404，与 serve 成人关 404 一致。
 
 ### 3.3 Worker 分发（CF 侧）
 
@@ -80,24 +81,27 @@ meta.json                            # {generated_at, groups, family,
 - `GET /healthz`：读 meta.json 返回 `{status, groups, snapshot_at}`。
 - `GET /s/<token>/sub/<client>/<scope>[-fast].<ext>`：
   先验 token（D1 按 SHA-256 哈希查，scope 精确匹配，family token
-  取不了 adult/all），无效一律 401；再取 R2 文档，缺失 404；
-  ETag 用 R2 etag，支持 If-None-Match 304。
+  取不了 adult/all），无效一律 401；再取 KV 文档，缺失 404；
+  ETag 用文档内容哈希（meta 中随附），支持 If-None-Match 304。
 - 不记录请求日志中的 token：Workers Logs 默认可能记录 URL，
   部署文档须要求关闭或确认日志保留策略（见 §5）。
-- CPU：一次 D1 查询 + 一次 R2 读取，远低于 10ms。
+- CPU：一次 D1 查询 + 一次 KV 读取，远低于 10ms。
 
 ### 3.4 Token 管理与管理面（简化版）
 
 - D1 表结构对齐 store 的 tokens（id、hash、scope、label、created_at、
   last_used_at、revoked）。签发时一次性返回明文与订阅 URL 列表，
-  列表只给掩码，吊销即删行——语义与 serve 一致。
+  列表只给掩码，吊销即删行——语义与 serve 一致。`last_used_at`
+  照 serve 做 60 秒节流，避免每次拉取都写 D1 吃写额度。
 - 管理 API：`/api/v1/tokens`（GET/POST/DELETE）+ `/api/v1/status`，
   鉴权用 `TVS_ADMIN_TOKEN` Worker Secret，Bearer 头；不做 cookie
   session（免费档管理面低频使用，Bearer 足够，省 CSRF 面）。
   登录限速靠 CF 免费 WAF rate limiting 规则（部署文档给出配置），
   或 Worker 内简单计数（D1 表，5 次/60 秒/IP，对齐 serve）。
 - 管理页：复用现有 admin.html 的 token/状态部分做静态页
-  （Workers Static Assets），种子管理与 override 页**不提供**：
+  （Workers Static Assets，CSP nonce 头对齐 serve 管理页；
+  admin token 只存 sessionStorage，关页即失效），种子管理与
+  override 页**不提供**：
   种子改 Actions Secret，override 暂不支持（见 §6 取舍）。
   主题三档等 UI 特性保留。
 
@@ -113,23 +117,23 @@ runner→源站速度，与自托管 oci/本地口径不同，文档须明示：
 |---|---|---|
 | Workers 请求 | 10 万/天 | 订阅拉取，个人远低于 |
 | Workers CPU | 10ms/次 | 验 token + 取文件，<2ms |
-| R2 存储/写/读 | 10GB / 100 万写/月 / 1000 万读/月 | 文档 <1MB；写约 1,440/月 |
+| KV 存储/写/读 | 1GB / 1000 写/天 / 10 万读/天 | 文档 <1MB；写约 52/天 |
 | D1 | 5GB，读 500 万行/天，写 10 万行/天 | token 表个位数行 |
 | Actions（私有仓） | 2,000 分钟/月 | 约 240 分钟/月 |
 
-全部留有数量级余量。R2 超额是计费而非阻断，部署文档建议设
-CF 账单告警（$1）防意外。
+全部留有数量级余量，且全程免绑卡：Workers/KV/D1 免费档超额是
+阻断而非扣款（R2 因此被排除，见 §3.1）。
 
 ## 5. 安全
 
 - 种子清单只存在于 Actions Secrets 与 runner 临时文件；私有仓日志
-  不公开。R2 bucket 不开公开访问，只经 Worker。
+  不公开。KV namespace 不公开，只经 Worker 读取。
 - token 只存哈希、scope 精确、吊销即时（D1 强一致，无 KV 的
   最终一致窗口——故选 D1 不选 KV）。
 - Worker 日志可能含订阅 URL（token 在路径）：部署文档要求关闭
   Workers Logs 或设最短保留；与自托管 Caddy `log_skip /s/*` 同理，
   CF 侧日志不可完全消除，文档明示此残余风险。
-- admin token 为 Worker Secret；R2 API token 最小权限（单 bucket）。
+- admin token 为 Worker Secret；KV API token 最小权限（单 namespace）。
 - 成人隔离在 export 侧由类型系统保证，与自托管同一代码路径；
   成人档默认关，开启需改 Secret 配置（与 config 同语义）。
 
@@ -145,8 +149,10 @@ CF 账单告警（$1）防意外。
 
 ## 7. 待决问题（请维护者拍板）
 
-1. export 日志是否含种子 URL：实查后决定模板过滤还是加
-   `--quiet-seeds` 选项（倾向后者，顺带惠及所有 CI 场景）。
+1. ~~export 日志是否含种子 URL~~ 已实查：会漏（种子拉取错误带
+   完整 URL、探活警告打印 api_url 全址，且不在 Secrets 内不会被
+   掩码）。**定版：日志脱敏为必需项**——export 加 `--quiet-seeds`
+   （错误只报种子名与错误类别，不报 URL），模板默认开启。
 2. 管理页范围：只做 token+状态，还是连源计数/探活摘要一起
    （meta.json 扩展字段即可，成本低）。
 3. 二进制获取：模板下载 Release 资产（pin 版本+sha256）vs
@@ -159,15 +165,15 @@ CF 账单告警（$1）防意外。
 
 ## 8. 实施计划（审核通过后）
 
-1. 实查 export 日志 URL 泄露面，必要时加 `--quiet-seeds`（dev）。
+1. export 加 `--quiet-seeds` 日志脱敏 + 单测（dev 先行，独立可用）。
 2. `deploy/cloudflare/`：Worker（TS）+ wrangler.toml 模板 +
    D1 schema + admin 静态页（裁剪版）+ refresh.yml 模板。
-3. 本地验证：wrangler dev + 本地 R2/D1 模拟，token scope/401/404/
+3. 本地验证：wrangler dev + 本地 KV/D1 模拟，token scope/401/404/
    304 用例；Actions 模板在测试私有仓实跑一轮。
 4. 真实部署验证（维护者 CF 账号）：签发 token、映匣/ltv 导入、
    成人关 404、吊销即时生效。
-5. 文档：`docs/cloudflare-free.md` 部署指南（建仓、Secrets、R2/D1
-   创建、WAF 限速、日志关闭、账单告警）；README 部署形态加一行。
+5. 文档：`docs/cloudflare-free.md` 部署指南（建仓、Secrets、KV/D1
+   创建、WAF 限速、日志关闭）；README 部署形态加一行。
 6. 按发版清单同步文档，随下一版发布；分支合并回 dev。
 
 ## 9. 不做的事
