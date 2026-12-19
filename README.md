@@ -9,8 +9,9 @@ ready-to-use subscription URLs (plus a small admin web UI) so clients such as
 LibreTV and TVBox-compatible apps (映匣 / FongMi / 影视仓 …) always get a
 fresh, ranked, family-safe-by-default source list.
 
-Latest release: **v0.1.0** — five-platform binaries and a multi-arch Docker
-image (`ghcr.io/wtfgedelphia/tvs-mobile:0.1.0`).
+Latest release: see [Releases](https://github.com/WTFGEDelphia/tvs-mobile/releases)
+— five-platform binaries and a multi-arch Docker image
+(`ghcr.io/wtfgedelphia/tvs-mobile`). Pin a version tag for deployment.
 
 ## Design principles
 
@@ -21,6 +22,11 @@ image (`ghcr.io/wtfgedelphia/tvs-mobile:0.1.0`).
   only sources confirmed non-adult; adult and unknown sources never leak
   into them (enforced at the type level). The adult tier is opt-in and off
   by default, and adult sources are never probed unless explicitly enabled.
+  Mirror variants are grouped by host: a group enters the family tier only
+  if it has a confirmed non-adult member and no adult-only or mixed
+  sibling (same host usually means the same catalogue, so a mixed sibling
+  is evidence about the site); `Unknown` siblings (missing evidence) do
+  not block the group.
 - **Online subscriptions.** One URL per client × scope
   (`family` / `adult` / `all`, plus `-fast` subsets when probing is on),
   token-gated per scope and revocable, with ETag caching.
@@ -67,7 +73,7 @@ docker run -d --name tvs-mobile --read-only --tmpfs /tmp \
   -p 127.0.0.1:8911:8911 -p 127.0.0.1:8912:8912 \
   -v ./config.toml:/config.toml:ro \
   -v tvs-data:/data \
-  ghcr.io/wtfgedelphia/tvs-mobile:0.1.0
+  ghcr.io/wtfgedelphia/tvs-mobile:0.1.5
 ```
 
 Pin a version tag (or digest) for deployment rather than `latest`. Keep
@@ -104,7 +110,7 @@ tvs-mobile（tv-mobile-source）是自托管的影视源聚合服务：拉取部
 源清单，解析去重、成人源单独标签、测活测速，输出供 LibreTV 与 TVBox 系
 客户端（映匣等）使用的在线订阅。仓库零默认种子，成人档默认关闭，家庭档
 只含确认非成人的源。最新版 v0.1.0 提供五平台二进制与多架构 Docker 镜像
-`ghcr.io/wtfgedelphia/tvs-mobile:0.1.0`；日常开发在 `dev` 分支，每次发版后
+`ghcr.io/wtfgedelphia/tvs-mobile:0.1.5`；日常开发在 `dev` 分支，每次发版后
 squash 晋升到 `main`。快速上手见上文 Quick start，部署细节见
 [docs/serve.md](docs/serve.md)。
 

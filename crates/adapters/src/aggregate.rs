@@ -1,7 +1,8 @@
 //! Adult tagging, de-duplication and mirror grouping.
 //!
-//! Tagging priority: seed tier / tier-difference > explicit upstream mark
-//! > keyword suspicion (stays `Unknown`, queued for review) > `Unknown`.
+//! Tagging: explicit upstream mark and tier-difference classify
+//! `AdultOnly`; otherwise the seed tier stands (`Unknown` means missing
+//! evidence and stays queued for review).
 //! > A seed may declare `subtract`: sources present in this seed but absent
 //! > from the subtracted seed are the adult set (the hafrey1
 //! > jingjian − jin18 pattern), computed fresh on every pull.
