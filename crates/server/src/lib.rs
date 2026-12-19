@@ -569,8 +569,9 @@ async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         let data = state.data.read().expect("data lock");
         for group in &data.groups {
             // A group serving the family tier counts as family even
-            // when a mixed/unknown sibling makes its group status
-            // stricter, so the four counts sum to the group total.
+            // when an unknown sibling makes its group status stricter
+            // (mixed/adult siblings block family), so the four counts
+            // sum to the group total.
             if group.family().is_some() {
                 family += 1;
                 continue;

@@ -336,6 +336,49 @@ mod tests {
     }
 
     #[test]
+    fn explicit_mark_on_sibling_endpoint_blocks_family() {
+        // Same host, two interfaces in a family seed: one carries an
+        // explicit is_adult mark (classified AdultOnly), the other is
+        // unmarked. The unmarked endpoint must not enter family.
+        let family = seed(
+            "jin18",
+            AdultStatus::NonAdult,
+            None,
+            r#"{"sources":[
+                {"name":"甲","api":"https://a.invalid/json"},
+                {"name":"甲xml","api":"https://a.invalid/xml","is_adult":true}
+            ]}"#,
+        );
+        let (groups, _) = aggregate(&[family]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members().len(), 2);
+        assert!(groups[0].family().is_none());
+    }
+
+    #[test]
+    fn mixed_seed_sibling_endpoint_blocks_family_pick() {
+        // jin18 lists interface A of host X; a mixed-tier seed lists
+        // interface B of the same host. B's Mixed status is evidence
+        // about the site, so A must not enter family.
+        let family = seed(
+            "jin18",
+            AdultStatus::NonAdult,
+            None,
+            r#"{"sources":[{"name":"甲","api":"https://a.invalid/json"}]}"#,
+        );
+        let full = seed(
+            "full",
+            AdultStatus::Mixed,
+            None,
+            r#"{"sources":[{"name":"甲","api":"https://a.invalid/xml"}]}"#,
+        );
+        let (groups, _) = aggregate(&[family, full]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members().len(), 2);
+        assert!(groups[0].family().is_none());
+    }
+
+    #[test]
     fn subtract_unknown_target_skips_seed_not_refresh() {
         let orphan = seed(
             "plus",

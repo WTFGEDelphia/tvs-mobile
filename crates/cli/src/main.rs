@@ -365,7 +365,8 @@ fn probe_target_urls(config: &Config, groups: &[SourceGroup]) -> Vec<String> {
         .iter()
         .flat_map(|g| {
             // Family-serving members are always probed, including the
-            // non-adult member of a mixed/unknown group; its siblings
+            // non-adult member of a group with unknown siblings (mixed
+            // or adult siblings block family entirely); other siblings
             // are only fetched under the adult-probing opt-in.
             let family_member = |m: &tvs_mobile_core::Source| {
                 g.family().is_some()

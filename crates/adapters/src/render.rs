@@ -109,10 +109,11 @@ fn entries<'a, S: std::hash::BuildHasher>(
                 }
             }
             Scope::All => {
-                // A group with a confirmed non-adult member (and no
-                // adult member) serves that member unmarked, exactly as
-                // in the family scope; only groups without one fall
-                // through to the adult/mixed arms.
+                // A family-eligible group (confirmed non-adult member,
+                // no adult/mixed sibling) serves that member unmarked,
+                // exactly as in the family scope; only groups without
+                // one fall through to the adult/mixed arms, where a
+                // mixed group is served marked adult.
                 if let Some(pick) = group.family().and_then(|g| g.best_by_where(eligible, rank)) {
                     out.push(Entry {
                         source: pick.source(),
