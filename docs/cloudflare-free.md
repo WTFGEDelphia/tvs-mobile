@@ -1,6 +1,6 @@
 # Cloudflare 免费档部署指南（方案 A）
 
-状态：已审设计（见 `docs/design/cloudflare-free.md`），实施中。
+状态：已实施（设计见 `docs/design/cloudflare-free.md`），随 v0.1.6 发布。
 配置写法按 Cloudflare / GitHub 官方文档核对（2026-12-19）：
 Wrangler 配置、Rate Limiting binding、Custom Domains、Static
 Assets `_headers`、Actions schedule/secrets、attestation 验证。
@@ -36,7 +36,7 @@ Assets `_headers`、Actions schedule/secrets、attestation 验证。
 
 ## 2. 部署 Worker
 
-模板目录 `deploy/cloudflare/worker/`（实施中）：
+模板目录 `deploy/cloudflare/worker/`：
 
 ```bash
 cd deploy/cloudflare/worker
@@ -85,7 +85,7 @@ npx wrangler deploy
 
 - `observability.enabled = false` —— Workers Logs 默认开启且
   invocation log 含完整 URL，订阅 token 在路径里，必须关。
-- Rate Limiting binding（period=60）——管理 API 鉴权失败限速
+- Rate Limiting binding（period=60）——管理 API 限速（所有 admin 请求计数，30 次/60 秒/IP）
   5 次/60 秒/IP（key 用 cf-connecting-ip；binding 无「只查不计数」接口，
   对所有 admin 请求计数，低频无碍）。
 - KV / D1 binding 名称与 Worker 代码一致。
@@ -98,8 +98,8 @@ npx wrangler deploy
 ## 3. 创建私有部署仓（Actions 刷新）
 
 1. GitHub 新建**私有**仓（种子配置与日志不公开）。
-2. 放入模板 `.github/workflows/refresh.yml`（实施中）与
-   `VERSION` 文件（pin 的 tvs-mobile 版本，如 `0.1.5`）。
+2. 放入模板 `.github/workflows/refresh.yml` 与
+   `VERSION` 文件（pin 的 tvs-mobile 版本，写带 `v` 前缀的 tag，如 `v0.1.6`；refresh 直接用它 `gh release download`，不带 `v` 会下载失败）。
 3. 配置 Secrets（Settings → Secrets and variables → Actions）：
 
    | Secret | 内容 |
@@ -173,7 +173,7 @@ concurrency: refresh
 生成格式合法、内容错误的订阅，自动跟随会在 6 小时内把回退
 上线到 family。
 
-**模式二（可选）：自动跟随最新版**
+**模式二（可选）：自动跟随最新版**（无现成模板，需自行实现）
 refresh 每轮查最新 Release，有新版自动升级并回写 `VERSION`。
 仅在同时满足两条件时启用：Release 发布满 7 天才升；该版本
 未被标记回退（Release 正文不含约定标记串
@@ -188,7 +188,7 @@ refresh 每轮查最新 Release，有新版自动升级并回写 `VERSION`。
 回滚：把 `VERSION` 改回旧版并手动触发 refresh；KV 文档随之
 回退。D1 schema 用 `wrangler d1 migrations` 管理，迁移随
 Worker 升级执行。版本错位防护：meta 带 schema 版本，Worker
-遇到不认识的版本拒绝服务（fail closed），二进制与 Worker
+遇到不认识的版本拒绝 adult/all（fail closed，family 照常），二进制与 Worker
 必须同版升级。
 
 Worker 本身升级：只从 `VERSION` 对应的 tag 同步
@@ -219,7 +219,7 @@ VERSION 变化时自动 wrangler deploy（需额外 CF API token
 | 文档不更新 | Actions job 失败（全种子失败保留旧文档）或 cron 延迟 |
 | 国内拉取慢/失败 | 确认用自有域名而非 workers.dev；CF 线路问题无解时回自托管 |
 | family 源变少 | 探活被误开（境外 dead 剔除），关 `probe.enabled` |
-| 管理页限速 | 鉴权失败 5 次/60 秒/IP，等一分钟 |
+| 管理页限速 | 30 次/60 秒/IP（所有 admin 请求计数），等一分钟 |
 
 ## 8. 与自托管的取舍
 

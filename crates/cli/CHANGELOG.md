@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Cloudflare free-tier deployment form (`deploy/cloudflare/`): GitHub Actions refresh, Workers KV distribution, D1 token store; see `docs/cloudflare-free.md`
+
 ## [0.1.5](https://github.com/WTFGEDelphia/tvs-mobile/compare/v0.1.4...v0.1.5) - 2026-12-19
 
 ### Fixed

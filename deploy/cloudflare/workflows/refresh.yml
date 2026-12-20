@@ -9,11 +9,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency: refresh
 jobs:
   refresh:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Download pinned release binary
         env:
           GH_TOKEN: ${{ github.token }}

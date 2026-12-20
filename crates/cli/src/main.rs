@@ -31,7 +31,16 @@ pub const DEPLOY_TEMPLATE_VERSION: u32 = 1;
 /// token containing `://` with `<url>`.
 fn redact_urls(line: &str) -> String {
     line.split_whitespace()
-        .map(|tok| if tok.contains("://") { "<url>" } else { tok })
+        .map(|tok| {
+            // Full URLs and bare host/path forms (error messages
+            // sometimes drop the scheme).
+            let bare_host = tok.split('/').next().is_some_and(|host| host.contains('.'));
+            if tok.contains("://") || bare_host {
+                "<url>"
+            } else {
+                tok
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }

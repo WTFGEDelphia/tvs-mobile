@@ -16,7 +16,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Open upgrade PR if newer release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,6 +28,9 @@ jobs:
           case "$BODY" in
             *'<!-- tvs:rollback -->'*) echo "$LATEST is marked rollback; skipping"; exit 0 ;;
           esac
+          if git ls-remote --exit-code origin "upgrade/$LATEST" >/dev/null 2>&1; then
+            echo "upgrade branch already exists; PR pending"; exit 0
+          fi
           echo "$LATEST" > VERSION
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

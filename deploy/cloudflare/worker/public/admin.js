@@ -39,11 +39,15 @@ $("login-btn").onclick = async () => {
   }
 };
 $("issue-btn").onclick = async () => {
+  try {
   const out = await api("/api/v1/tokens", {
     method: "POST",
     body: JSON.stringify({ scope: $("scope").value, label: $("label").value }),
   });
   $("issued").textContent = `token（只显示一次）：${out.token}\n` + out.urls.join("\n");
   refresh();
+  } catch (e) {
+    $("issued").textContent = `签发失败（${e.message}）：成人档关闭时不能签发 adult/all`;
+  }
 };
 $("logout-btn").onclick = () => { sessionStorage.removeItem("tvs-admin"); location.reload(); };

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 
 API = "https://api.cloudflare.com/client/v4"
@@ -31,6 +32,12 @@ def main():
     ns = os.environ["CF_KV_NAMESPACE_ID"]
     base = f"/accounts/{acct}/storage/kv/namespaces/{ns}"
 
+    # Fail before touching KV if meta is missing (binary older than
+    # v0.1.6 produces none); otherwise docs upload then crash,
+    # leaving stale documents undeleted.
+    meta_path = os.path.join(out, "meta.json")
+    if not os.path.exists(meta_path):
+        sys.exit("meta.json missing: tvs-mobile >= v0.1.6 required")
     files = sorted(f for f in os.listdir(out) if f != "meta.json")
     for name in files:
         data = open(os.path.join(out, name), "rb").read()
@@ -43,7 +50,7 @@ def main():
             + json.dumps({"etag": etag}).encode()
             + f"\r\n--{boundary}--\r\n".encode()
         )
-        call("PUT", f"{base}/values/docs/{name}", body,
+        call("PUT", f"{base}/values/{urllib.parse.quote(f'docs/{name}', safe='')}", body,
              f"multipart/form-data; boundary={boundary}")
         print(f"uploaded docs/{name}")
 
@@ -63,7 +70,7 @@ def main():
         if not cursor:
             break
     for key in stale:
-        call("DELETE", f"{base}/values/{key}")
+        call("DELETE", f"{base}/values/{urllib.parse.quote(key, safe='')}")
         print(f"deleted stale {key}")
 
 
