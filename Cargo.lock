@@ -1729,7 +1729,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tvs-mobile"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "serde",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "tvs-mobile-adapters"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "aes",
  "base64",
@@ -1763,11 +1763,11 @@ dependencies = [
 
 [[package]]
 name = "tvs-mobile-core"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "tvs-mobile-probe"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "reqwest",
  "rustls",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "tvs-mobile-server"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "serde",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "tvs-mobile-store"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "getrandom 0.4.4",
  "rusqlite",
