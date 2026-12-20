@@ -38,7 +38,12 @@ fn redact_urls(line: &str) -> String {
             let host = host.split(':').next().unwrap_or(host);
             let bare_host = host.contains('.')
                 && host.rsplit('.').next().is_some_and(|tld| {
-                    tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+                    tld.len() >= 2
+                        && tld.chars().all(|c| c.is_ascii_alphabetic())
+                        && !matches!(
+                            tld.to_ascii_lowercase().as_str(),
+                            "json" | "toml" | "txt" | "m3u" | "m3u8" | "yaml" | "yml" | "md"
+                        )
                 });
             if tok.contains("://") || bare_host {
                 "<url>"
@@ -1034,6 +1039,10 @@ mod redact_tests {
         assert_eq!(
             redact_urls("connect example.com:8443/secret failed example.org down"),
             "connect <url> failed <url> down"
+        );
+        assert_eq!(
+            redact_urls("read config.toml and seed.json failed"),
+            "read config.toml and seed.json failed"
         );
         assert_eq!(
             redact_urls("version v0.1.6 took 1.5s done."),
