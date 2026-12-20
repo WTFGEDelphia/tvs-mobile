@@ -34,7 +34,12 @@ fn redact_urls(line: &str) -> String {
         .map(|tok| {
             // Full URLs and bare host/path forms (error messages
             // sometimes drop the scheme).
-            let bare_host = tok.split('/').next().is_some_and(|host| host.contains('.'));
+            let bare_host = tok.split_once('/').is_some_and(|(host, _)| {
+                host.contains('.')
+                    && host.rsplit('.').next().is_some_and(|tld| {
+                        tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+                    })
+            });
             if tok.contains("://") || bare_host {
                 "<url>"
             } else {
@@ -1022,5 +1027,13 @@ mod redact_tests {
             "note: parsed 0 sources"
         );
         assert_eq!(maybe_redact(false, "https://a.b/c".into()), "https://a.b/c");
+        assert_eq!(
+            redact_urls("warning: seed x: connect example.com/secret.json failed"),
+            "warning: seed x: connect <url> failed"
+        );
+        assert_eq!(
+            redact_urls("version v0.1.6 took 1.5s done."),
+            "version v0.1.6 took 1.5s done."
+        );
     }
 }

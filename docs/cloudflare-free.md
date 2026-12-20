@@ -86,7 +86,7 @@ npx wrangler deploy
 - `observability.enabled = false` —— Workers Logs 默认开启且
   invocation log 含完整 URL，订阅 token 在路径里，必须关。
 - Rate Limiting binding（period=60）——管理 API 限速（所有 admin 请求计数，30 次/60 秒/IP）
-  5 次/60 秒/IP（key 用 cf-connecting-ip；binding 无「只查不计数」接口，
+  （key 用 cf-connecting-ip；binding 无「只查不计数」接口，
   对所有 admin 请求计数，低频无碍）。
 - KV / D1 binding 名称与 Worker 代码一致。
 - Custom Domain 绑定到你的域名（如 `tvs.example.com`）。
@@ -98,8 +98,9 @@ npx wrangler deploy
 ## 3. 创建私有部署仓（Actions 刷新）
 
 1. GitHub 新建**私有**仓（种子配置与日志不公开）。
-2. 放入模板 `.github/workflows/refresh.yml` 与
-   `VERSION` 文件（pin 的 tvs-mobile 版本，写带 `v` 前缀的 tag，如 `v0.1.6`；refresh 直接用它 `gh release download`，不带 `v` 会下载失败）。
+2. 放入模板 `.github/workflows/refresh.yml`、
+   `.github/workflows/weekly-upgrade.yml`、`upload.py`
+   （部署仓根目录，refresh 直接调用）与 `VERSION` 文件（pin 的 tvs-mobile 版本，写带 `v` 前缀的 tag，如 `v0.1.6`；refresh 直接用它 `gh release download`，不带 `v` 会下载失败）。
 3. 配置 Secrets（Settings → Secrets and variables → Actions）：
 
    | Secret | 内容 |
