@@ -28,6 +28,48 @@ GitHub attestation）+ GHCR 多架构镜像
    `docker run` 起服务且 HEALTHCHECK 转 healthy。
 6. 核对通过后开 dev→main PR squash 晋升，再 merge 回 `dev`。
 
+## 文档同步（每次发版必查）
+
+发版不只是打 tag。合并 release PR 前逐项核对，文档与新版本一致
+才合并（README 曾停在旧版本数版，靠此清单防漏）：
+
+- `README.md`：最新版指向、Quick start 的 docker 镜像 tag、
+  功能/规则说明（分组、成人隔离、种子管理等行为变化）、
+  Acknowledgements 源项目清单有无增减。
+- `CHANGELOG.md`：本版条目齐全（纯 library crate 提交靠
+  `changelog_include` 收录，漏记时手动补 Added/Fixed）。
+- `docs/serve.md` / `config/config.example.toml`：新配置项、
+  默认值、部署形态变化同步。
+- GitHub Release 正文：有行为回退或不兼容时加升级提示
+  （如 v0.1.4 的家庭档隔离警告），并由维护者在标记回退时
+  手动在该版 Release 正文加入机器可读标记串
+  `<!-- tvs:rollback -->`（CF 免费档自动升级模式据此跳过
+  该版本；v0.1.4 已补）。
+
+## 仅 deploy/ 变更的 patch 发版（手动 bump）
+
+`deploy/`（CF Worker/模板）不属于任何 crate，release-plz 只在
+crate 打包文件变化时开 release PR，`changelog_include` 也只
+接受包名——只改 deploy/ 不会开 PR、不会打 tag。Worker 热修
+走 patch 版时优先用省事办法：给 `crates/cli` 顺带一个真实
+改动（如递增模板版本常量 `DEPLOY_TEMPLATE_VERSION`——它即
+meta 的 schema 版本，唯一版本号，Worker 模板同步同值），用 `fix:` 提交——release-plz 照常
+开 release PR、bump 版本、打 tag，避开手动 tag 与改 lock。
+
+手动 bump 为兜底：
+
+1. dev 上改 workspace 版本（根 `Cargo.toml`）为下一 patch，
+   跑 `cargo update -w` 同步 `Cargo.lock` 并一并提交
+   （CI 全 `--locked`，只改 Cargo.toml 会让 clippy/test
+   直接失败），CHANGELOG 补条目，PR 合并。
+2. 在合并提交上手动打 `v<version>` tag 并推送（用有权限的
+   token，勿用默认 GITHUB_TOKEN，否则不触发下游 workflow）。
+   窗口期提醒：bump 合并到推 tag 之间 release-plz 可能自己
+   开出 release PR（未实测），推 tag 前先看一眼，有则关掉。
+3. tag 触发 dist + docker，核对资产后照常 dev→main 晋升。
+   注意 release-plz 的 tag 门控只管它自己的打 tag 行为，
+   手动 tag 不受影响；下一轮 release-plz 以新 tag 为基线。
+
 干跑（不发版）：`dist plan` 本地看产物清单；
 `docker.yml` 手动 dispatch 只 build 不 push；
 `release.yml` 的 PR 模式为 skip，靠本地 `dist plan` +

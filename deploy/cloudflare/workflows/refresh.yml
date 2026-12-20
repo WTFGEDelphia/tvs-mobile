@@ -1,0 +1,48 @@
+# Copy into your PRIVATE deployment repo as .github/workflows/refresh.yml
+# Secrets: TVS_CONFIG_TOML, CF_API_TOKEN
+# Variables: CF_ACCOUNT_ID, CF_KV_NAMESPACE_ID
+# File VERSION in repo root pins the tvs-mobile release, e.g. v0.1.6
+name: refresh
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: refresh
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Download pinned release binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(cat VERSION)
+          gh release download "$VERSION" -R WTFGEDelphia/tvs-mobile \
+            -p 'tvs-mobile-x86_64-unknown-linux-musl.tar.xz' \
+            -p 'tvs-mobile-x86_64-unknown-linux-musl.tar.xz.sha256'
+          sha256sum -c tvs-mobile-x86_64-unknown-linux-musl.tar.xz.sha256
+          gh attestation verify tvs-mobile-x86_64-unknown-linux-musl.tar.xz \
+            -R WTFGEDelphia/tvs-mobile
+          tar -xf tvs-mobile-x86_64-unknown-linux-musl.tar.xz
+          find . -name tvs-mobile -type f -exec cp {} ./tvs-mobile-bin \;
+          mv tvs-mobile-bin tvs-mobile && chmod +x tvs-mobile
+      - name: Export subscriptions
+        env:
+          TVS_CONFIG_TOML: ${{ secrets.TVS_CONFIG_TOML }}
+        run: |
+          printf '%s' "$TVS_CONFIG_TOML" > config.toml
+          # Mask seed URLs in logs as a second line of defence.
+          grep -oE 'https?://[^"]+' config.toml | while read -r u; do
+            echo "::add-mask::$u"
+          done
+          ./tvs-mobile export --config config.toml --out out --quiet-seeds
+          rm config.toml
+      - name: Upload to Workers KV
+        env:
+          CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          CF_KV_NAMESPACE_ID: ${{ vars.CF_KV_NAMESPACE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: python3 upload.py out

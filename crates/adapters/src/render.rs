@@ -1,6 +1,9 @@
 //! Subscription rendering per client and scope. Family and adult picks
-//! go through the group-level type guarantee; `Unknown` groups enter no
-//! subscription. Mixed groups appear only in `all`, marked adult.
+//! go through the group-level type guarantee: a group enters family only
+//! with a confirmed non-adult member and no adult-only or mixed sibling
+//! (`Unknown` siblings, i.e. missing evidence, do not block). Groups with
+//! no confirmed member enter no family subscription; mixed groups appear
+//! only in `all`, marked adult.
 
 use serde_json::{Value, json};
 use tvs_mobile_core::{AdultStatus, Source, SourceGroup};

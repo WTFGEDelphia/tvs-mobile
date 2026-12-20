@@ -1,0 +1,42 @@
+# Copy into your PRIVATE deployment repo as
+# .github/workflows/weekly-upgrade.yml
+# Opens a PR when a newer tvs-mobile release exists. Human merges;
+# never auto-upgrades (a logic rollback would reach family within
+# one refresh cycle). Requires repo setting "Allow GitHub Actions
+# to create and approve pull requests".
+name: weekly-upgrade
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Open upgrade PR if newer release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CURRENT=$(cat VERSION)
+          LATEST=$(gh release view -R WTFGEDelphia/tvs-mobile --json tagName -q .tagName)
+          if [ "$CURRENT" = "$LATEST" ]; then echo "up to date"; exit 0; fi
+          BODY=$(gh release view "$LATEST" -R WTFGEDelphia/tvs-mobile --json body -q .body)
+          case "$BODY" in
+            *'<!-- tvs:rollback -->'*) echo "$LATEST is marked rollback; skipping"; exit 0 ;;
+          esac
+          if git ls-remote --exit-code origin "upgrade/$LATEST" >/dev/null 2>&1; then
+            echo "upgrade branch already exists; PR pending"; exit 0
+          fi
+          echo "$LATEST" > VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "upgrade/$LATEST"
+          git add VERSION
+          git commit -m "chore: upgrade tvs-mobile to $LATEST"
+          git push origin "upgrade/$LATEST"
+          gh pr create --title "Upgrade tvs-mobile $CURRENT -> $LATEST" \
+            --body "Review the release notes, sync deploy/cloudflare/ from the $LATEST tag, run wrangler deploy + d1 migrations, then merge."
