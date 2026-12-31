@@ -349,58 +349,62 @@ fn drpy_name(name: &str, adult: bool, api_url: &str) -> String {
 /// generic four categories fixed (real per-site categories are a later
 /// enhancement). Name/api/host are JSON-escaped before injection.
 fn drpy_script(name: &str, api_url: &str) -> String {
-    let host = url_origin(api_url);
-    let title = serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_owned());
-    let api = serde_json::to_string(api_url).unwrap_or_else(|_| "\"\"".to_owned());
-    let host = serde_json::to_string(&host).unwrap_or_else(|_| "\"\"".to_owned());
-    format!(
-        r#"// {name} - CMS采集站转DRPY
-var API = {api};
-function vodList(data) {{
-  return (data.list || []).map(function(v) {{
-    return {{ vod_id: String(v.vod_id), vod_name: v.vod_name || '', vod_pic: v.vod_pic || '',
-      vod_remarks: v.vod_remarks || '', vod_year: v.vod_year || '', type_name: v.type_name || '' }};
-  }});
-}}
-var rule = {{
-  title: {title},
-  host: {host},
+    // Placeholder substitution, not format!: the JS body is full of
+    // braces that would all need doubling. The comment line takes the
+    // cleaned raw name (no quotes/newlines survive cleaning); only the
+    // title/host/api literals are JSON-escaped.
+    const TEMPLATE: &str = r#"// __NAME__ - CMS采集站转DRPY
+var API = __API__;
+function vodList(data) {
+  return (data.list || []).map(function(v) {
+    return { vod_id: String(v.vod_id), vod_name: v.vod_name || '', vod_pic: v.vod_pic || '',
+      vod_remarks: v.vod_remarks || '', vod_year: v.vod_year || '', type_name: v.type_name || '' };
+  });
+}
+var rule = {
+  title: __TITLE__,
+  host: __HOST__,
   class_name: "电影&电视剧&综艺&动漫",
   class_url: "1&2&3&4",
-  headers: {{ 'User-Agent': 'Mozilla/5.0' }},
-  '推荐': async function(input, ctx) {{
+  headers: { 'User-Agent': 'Mozilla/5.0' },
+  '推荐': async function(input, ctx) {
     var data = await ctx.json(API + '?ac=detail&pg=1');
     return vodList(data);
-  }},
-  '一级': async function(input, ctx) {{
+  },
+  '一级': async function(input, ctx) {
     var page = ctx.page || 1;
     var url = API + '?ac=detail&pg=' + page + (ctx.category ? '&t=' + encodeURIComponent(ctx.category) : '');
     var data = await ctx.json(url);
-    return {{ list: vodList(data), page: page, pagecount: data.pagecount || page }};
-  }},
-  '搜索': async function(input, ctx) {{
+    return { list: vodList(data), page: page, pagecount: data.pagecount || page };
+  },
+  '搜索': async function(input, ctx) {
     var page = ctx.page || 1;
     var data = await ctx.json(API + '?ac=detail&wd=' + encodeURIComponent(ctx.keyword || '') + '&pg=' + page);
-    return {{ list: vodList(data), page: page, pagecount: data.pagecount || page }};
-  }},
-  '二级': async function(input, ctx) {{
+    return { list: vodList(data), page: page, pagecount: data.pagecount || page };
+  },
+  '二级': async function(input, ctx) {
     var data = await ctx.json(API + '?ac=detail&ids=' + encodeURIComponent(ctx.id));
     var v = (data.list || [])[0];
     if (!v) throw Error('详情为空');
-    return {{ vod_id: String(v.vod_id), vod_name: v.vod_name || '', vod_pic: v.vod_pic || '',
+    return { vod_id: String(v.vod_id), vod_name: v.vod_name || '', vod_pic: v.vod_pic || '',
       vod_year: v.vod_year || '', type_name: v.type_name || '', vod_remarks: v.vod_remarks || '',
       vod_content: (v.vod_content || '').replace(/<[^>]*>/g, ''),
-      vod_play_from: v.vod_play_from || '', vod_play_url: v.vod_play_url || '' }};
-  }},
-  lazy: async function(input, ctx) {{
+      vod_play_from: v.vod_play_from || '', vod_play_url: v.vod_play_url || '' };
+  },
+  lazy: async function(input, ctx) {
     var url = String(input || '');
-    if (!/^https?:\/\//i.test(url)) return {{ parse: 1, url: url }};
+    if (!/^https?:\/\//i.test(url)) return { parse: 1, url: url };
     var type = /\.m3u8(\?|$)/i.test(url) ? 'hls' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : undefined;
-    return {{ parse: 0, url: url, type: type, header: {{ 'User-Agent': 'Mozilla/5.0' }} }};
-  }},
-}};
-"#
-    )
+    return { parse: 0, url: url, type: type, header: { 'User-Agent': 'Mozilla/5.0' } };
+  },
+};
+"#;
+    let esc = |v: &str| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_owned());
+    TEMPLATE
+        .replace("__NAME__", name)
+        .replace("__TITLE__", &esc(name))
+        .replace("__HOST__", &esc(&url_origin(api_url)))
+        .replace("__API__", &esc(api_url))
 }
 
 /// `scheme://host[:port]` of an api URL, for `rule.host`.
