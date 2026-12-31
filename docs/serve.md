@@ -5,7 +5,7 @@
 - 公开面（`[server] public_addr`，默认 `127.0.0.1:8911`）：
   `GET /healthz` 与订阅
   `GET /s/<token>/sub/<client>/<scope>[-fast].<ext>`，
-  client ∈ `libretv|tvbox|lunatv|plain`，scope ∈ `family|adult|all`。
+  client ∈ `libretv|tvbox|lunatv|plain|drpy`，scope ∈ `family|adult|all`。
   token 按 scope 分档，family token 不能取 adult/all；成人档未启用时
   adult/all 返回 404；响应带 ETag，`If-None-Match` 命中返回 304。
 - 管理面（`[server] admin_addr`，默认 `127.0.0.1:8912`，保持 loopback、

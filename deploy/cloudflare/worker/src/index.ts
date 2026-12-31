@@ -12,7 +12,7 @@ export interface Env {
 // Must equal DEPLOY_TEMPLATE_VERSION in crates/cli (meta.schema).
 const SCHEMA_VERSION = 1;
 
-const CLIENTS = ["libretv", "tvbox", "lunatv", "plain"] as const;
+const CLIENTS = ["libretv", "tvbox", "lunatv", "plain", "drpy"] as const;
 const SCOPES = ["family", "adult", "all"] as const;
 type Scope = (typeof SCOPES)[number];
 
@@ -132,7 +132,7 @@ async function requireAdmin(env: Env, request: Request): Promise<Response | null
 }
 
 function subscriptionUrls(origin: string, token: string, scope: Scope): string[] {
-  const ext = (c: string) => (c === "libretv" || c === "tvbox" ? "json" : "txt");
+  const ext = (c: string) => (c === "libretv" || c === "tvbox" || c === "drpy" ? "json" : "txt");
   return CLIENTS.map((c) => `${origin}/s/${token}/sub/${c}/${scope}.${ext(c)}`);
 }
 
