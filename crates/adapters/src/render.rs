@@ -351,9 +351,10 @@ fn drpy_name(name: &str, adult: bool, api_url: &str) -> String {
 fn drpy_script(name: &str, api_url: &str) -> String {
     // Placeholder substitution, not format!: the JS body is full of
     // braces that would all need doubling. The comment line takes the
-    // cleaned raw name (no quotes/newlines survive cleaning); only the
-    // title/host/api literals are JSON-escaped.
-    const TEMPLATE: &str = r#"// __NAME__ - CMS采集站转DRPY
+    // cleaned raw name; only title/host/api literals are JSON-escaped.
+    const TEMPLATE: &str = concat!(
+        "// \u{1}NAME\u{1} - CMS采集站转DRPY\n",
+        r#"
 var API = __API__;
 function vodList(data) {
   return (data.list || []).map(function(v) {
@@ -398,13 +399,34 @@ var rule = {
     return { parse: 0, url: url, type: type, header: { 'User-Agent': 'Mozilla/5.0' } };
   },
 };
-"#;
+"#
+    );
     let esc = |v: &str| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_owned());
-    TEMPLATE
-        .replace("__NAME__", name)
-        .replace("__TITLE__", &esc(name))
-        .replace("__HOST__", &esc(&url_origin(api_url)))
-        .replace("__API__", &esc(api_url))
+    // Single pass over the template: substituted values are never
+    // rescanned, so a cleaned name like "HOST" cannot corrupt the script.
+    let mut out = String::with_capacity(TEMPLATE.len() + 128);
+    let mut rest = TEMPLATE;
+    while let Some(i) = rest.find("__") {
+        let tail = &rest[i..];
+        let (token, value) = if tail.starts_with("__NAME__") {
+            ("__NAME__", name.to_owned())
+        } else if tail.starts_with("__TITLE__") {
+            ("__TITLE__", esc(name))
+        } else if tail.starts_with("__HOST__") {
+            ("__HOST__", esc(&url_origin(api_url)))
+        } else if tail.starts_with("__API__") {
+            ("__API__", esc(api_url))
+        } else {
+            out.push_str(&rest[..i + 2]);
+            rest = &rest[i + 2..];
+            continue;
+        };
+        out.push_str(&rest[..i]);
+        out.push_str(&value);
+        rest = &tail[token.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `scheme://host[:port]` of an api URL, for `rule.host`.
@@ -412,7 +434,7 @@ fn url_origin(api_url: &str) -> String {
     match api_url.find("://") {
         Some(i) => {
             let rest = &api_url[i + 3..];
-            let end = rest.find('/').unwrap_or(rest.len());
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             format!("{}://{}", &api_url[..i], &rest[..end])
         }
         None => api_url.to_owned(),
@@ -559,6 +581,54 @@ mod tests {
                 .unwrap()
                 .contains("[成人] adult")
         );
+    }
+
+    #[test]
+    fn drpy_cap_keeps_highest_scored() {
+        let sources: Vec<String> = (0..300)
+            .map(|i| format!(r#"{{"name":"s{i}","api":"https://h{i}.invalid/api"}}"#))
+            .collect();
+        let payload = format!(r#"{{"sources":[{}]}}"#, sources.join(","));
+        let groups = seed_groups(&payload, AdultStatus::NonAdult);
+        let scores: std::collections::HashMap<String, i64> = (0..300)
+            .map(|i| (format!("https://h{i}.invalid/api"), i64::from(i)))
+            .collect();
+        let doc: Value = serde_json::from_str(&render_filtered(
+            &groups,
+            Client::Drpy,
+            Scope::Family,
+            &scores,
+            None,
+        ))
+        .unwrap();
+        let sites = doc["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 256);
+        let names: Vec<&str> = sites.iter().map(|s| s["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"s299") && names.contains(&"s44"));
+        assert!(!names.contains(&"s43"));
+    }
+
+    #[test]
+    fn drpy_name_truncation_and_fallback() {
+        let long = "站".repeat(100);
+        assert_eq!(
+            drpy_name(&long, false, "https://a.invalid/api")
+                .chars()
+                .count(),
+            80
+        );
+        let adult = drpy_name(&long, true, "https://a.invalid/api");
+        assert_eq!(adult.chars().count(), 80);
+        assert!(adult.starts_with("[成人] "));
+        assert_eq!(
+            drpy_name("!!!", false, "https://a.invalid/api"),
+            stable_key("https://a.invalid/api")
+        );
+        // A cleaned name equal to a placeholder word must not corrupt
+        // the script via chained replacement.
+        let script = drpy_script("HOST", "https://a.invalid/api");
+        assert!(script.contains(r#"title: "HOST""#), "{script}");
+        assert!(script.contains(r#"host: "https://a.invalid""#));
     }
 
     #[test]
