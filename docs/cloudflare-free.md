@@ -158,7 +158,7 @@ concurrency: refresh
 2. 按 scope 签发 token（family / adult / all 精确隔离，
    family token 取不了 adult/all），一次性显示订阅 URL 列表
    与映匣深链，立即保存；列表页只显示掩码。
-3. 客户端导入对应 URL（LibreTV / TVBox / 映匣 / LunaTV 格式
+3. 客户端导入对应 URL（LibreTV / TVBox / 映匣 / LunaTV / DRPY（PandaTv）格式
    各一份，含 -fast 时另有子集；首版关探活无 -fast）。
 4. 吊销：管理页吊销即软吊销（revoked_at），立即生效。
 

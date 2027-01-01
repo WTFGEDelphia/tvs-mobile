@@ -1,7 +1,7 @@
 # tvs-mobile
 
 **tv-mobile-source** — a self-hosted source aggregation service for TVBox /
-LibreTV / LunaTV clients, written in Rust.
+LibreTV / LunaTV / PandaTv (DRPY) clients, written in Rust.
 
 It pulls source lists that *you* configure, parses and de-duplicates them,
 tags adult sources separately, probes liveness and speed, and serves
@@ -29,7 +29,10 @@ Latest release: see [Releases](https://github.com/WTFGEDelphia/tvs-mobile/releas
   not block the group.
 - **Online subscriptions.** One URL per client × scope
   (`family` / `adult` / `all`, plus `-fast` subsets when probing is on),
-  token-gated per scope and revocable, with ETag caching.
+  token-gated per scope and revocable, with ETag caching. Clients:
+  `libretv`, `tvbox`, `lunatv`, `plain`, and `drpy` (DRPY combined
+  config with embedded per-site scripts, packaged for PandaTv desktop /
+  iOS remote import; Android clients keep using `tvbox`).
 - **Two deployment shapes.** A single binary for local use (static musl
   builds on Linux), or Docker behind your existing reverse proxy. Same
   config, same SQLite database.

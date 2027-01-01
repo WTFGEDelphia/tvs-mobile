@@ -387,7 +387,7 @@ async fn subscription(
             .into_response();
     }
     let content_type = match client {
-        Client::LibreTv | Client::TvBox => "application/json; charset=utf-8",
+        Client::LibreTv | Client::TvBox | Client::Drpy => "application/json; charset=utf-8",
         Client::LunaTv | Client::Plain => "text/plain; charset=utf-8",
     };
     (
@@ -1297,6 +1297,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+        // DRPY client route: JSON content type, parseable document.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/s/{family}/sub/drpy/family.json"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        let doc: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert!(doc["sites"].as_array().is_some_and(|s| !s.is_empty()));
 
         // Family token cannot read adult; adult token can.
         let response = app
